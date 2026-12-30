@@ -55,8 +55,15 @@ impl RdpSession {
         let input = client.input_sender();
         let mut client = client;
         let link = copied::Link::new(input.clone());
+        // The library registers a window class on first use, which fails if two threads do so at once.
+        #[cfg(windows)]
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        #[cfg(windows)]
+        let registering = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(windows)]
         let clipboard = if c.rdp.clipboard { Some(UiThread(ironrdp_cliprdr_native::WinClipboard::with_file_transfer(link.clone(), c.rdp.clipboard_files)?)) } else { None };
+        #[cfg(windows)]
+        drop(registering);
         #[cfg(windows)]
         let system = clipboard.as_ref().map(|c| c.0.backend_factory());
         #[cfg(not(windows))]
@@ -279,6 +286,8 @@ fn share(id: u32, name: &str, f: &SharedFolder) -> Result<ironrdp_rdpdr_native::
     let path = f.path.trim().replace('/', "\\");
     // "D:" means the current folder of that drive, "D:\" all of it.
     let path = if path.len() == 2 && path.ends_with(':') { path + "\\" } else if path.len() > 3 { path.trim_end_matches('\\').to_owned() } else { path };
+    // The library only looks at how the path is written.
+    if !std::path::Path::new(&path).is_dir() { return Err("there is no such folder".into()) }
     ironrdp_rdpdr_native::RedirectedDrive::new(id, name, path, f.read_only).map_err(|_| "choose a folder that exists on a drive of this computer".into())
 }
 

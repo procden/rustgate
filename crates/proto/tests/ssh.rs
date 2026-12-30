@@ -39,7 +39,7 @@ fn sshd() -> Option<Sshd> {
     write("host", &host.to_openssh(LineEnding::LF).unwrap());
     write("user", &user.encrypt(&mut rand::rng(), "phrase").unwrap().to_openssh(LineEnding::LF).unwrap());
     write("auth", &user.public_key().to_openssh().unwrap());
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = free_port();
     write("conf", &format!(
         "ListenAddress 127.0.0.1\nPort {port}\nHostKey {}\nAuthorizedKeysFile {}\nPidFile none\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nPermitRootLogin prohibit-password\nSubsystem sftp internal-sftp\n",
         file("host").display(), file("auth").display()));
@@ -199,8 +199,7 @@ fn tunnels_and_going_through_another_server() {
         let mut s = s.unwrap();
         std::thread::spawn(move || { let mut b = [0; 64]; let n = s.read(&mut b).unwrap(); s.write_all(&[b"hi ", &b[..n]].concat()).unwrap() });
     });
-    let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let (local, remote, socks, taken) = (free(), free(), free(), std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+    let (local, remote, socks, taken) = (free_port(), free_port(), free_port(), std::net::TcpListener::bind("127.0.0.1:0").unwrap());
     let f = |kind, listen| Forward { kind, listen, host: "127.0.0.1".into(), port: to };
     let mut c = d.c.clone();
     c.ssh.forwards = vec![f(ForwardKind::Local, local), f(ForwardKind::Remote, remote), f(ForwardKind::Socks, socks), f(ForwardKind::Local, taken.local_addr().unwrap().port())];

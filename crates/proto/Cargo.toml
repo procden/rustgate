@@ -59,3 +59,6 @@ rand = "0.10"
 ironrdp-rdpdr = "0.10"
 ironrdp-displaycontrol = "0.12"
 tempfile = "3"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.101", features = ["Win32_UI_WindowsAndMessaging"] }
