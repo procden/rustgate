@@ -101,7 +101,7 @@ On Windows, with Rust, Visual Studio Build Tools, CMake and Ninja: `cargo build 
 On Linux, with `cargo-xwin`, clang, lld, CMake and Ninja: `build/build-windows.sh` writes `dist/RustGate.exe`.
 Tests: `cargo test --workspace`. They start throwaway servers on loopback, including OpenSSH if it is installed.
 
-Pushing a tag such as `v0.5.0` builds the program on GitHub and puts it in a draft release.
+On GitHub, every change is tested on Windows and Linux, and the program is started once on Windows. Pushing a tag such as `v0.5.0` builds and publishes a release. The results are on the branches `ci-reports` and `release-reports`.
 
 ## Layout
 

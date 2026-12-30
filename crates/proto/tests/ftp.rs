@@ -1,4 +1,5 @@
 //! FTP against a small server that keeps real files, and optionally against any other server.
+#![cfg(unix)] // The small server answers with permissions as Linux has them.
 
 mod common;
 use std::{io::{BufRead as _, BufReader, Read, Write}, net::{TcpListener, TcpStream}, path::{Path, PathBuf}, sync::{Arc, Mutex}};
