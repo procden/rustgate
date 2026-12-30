@@ -6036,7 +6036,7 @@ dependencies = [
  "rustls",
  "rustls-native-certs",
  "sha1 0.10.7",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "smallvec",
  "subtle",
  "tempfile",
