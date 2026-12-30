@@ -25,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends openssh-server ninja-build libxkbcommon-dev libwayland-dev && sudo mkdir -p /run/sshd
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends openssh-server ninja-build libasound2-dev libxkbcommon-x11-0 libgl1-mesa-dri libegl1 xvfb xdotool imagemagick && sudo mkdir -p /run/sshd
       - uses: actions/cache@v6
         with:
           path: |
@@ -43,6 +43,11 @@ jobs:
         run: |
           cargo build -p rustgate --locked 2>&1 | tee -a report/Windows.log
           pwsh .github/scripts/smoke.ps1 target/debug/rustgate.exe report 2>&1 | tee -a report/Windows.log
+      - name: Start it on Linux
+        if: always() && runner.os == 'Linux'
+        run: |
+          cargo build -p rustgate --locked 2>&1 | tee -a report/Linux.log
+          .github/scripts/smoke.sh target/debug/rustgate report 2>&1 | tee -a report/Linux.log
       - if: always()
         run: echo "${{ job.status }}" > "report/$RUNNER_OS.result"
       - if: always()

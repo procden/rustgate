@@ -1,6 +1,6 @@
 # RustGate
 
-A remote connection manager for Windows, written in Rust. One program for RDP, SSH, VNC, MikroTik RouterOS, SFTP, FTP, Telnet and websites, with an encrypted vault for your connections.
+A remote connection manager for Windows and Linux, written in Rust. One program for RDP, SSH, VNC, MikroTik RouterOS, SFTP, FTP, Telnet and websites, with an encrypted vault for your connections.
 
 ![Two sessions side by side](docs/side-by-side.png)
 
@@ -20,7 +20,7 @@ A remote connection manager for Windows, written in Rust. One program for RDP, S
 
 ## Status
 
-Version 0.5, an early build. **The Windows program has been compiled but not yet tested by its developers on Windows**, so try it on machines that do not matter first.
+Version 0.6, an early build. **The Windows program has been compiled but not yet tested by its developers on Windows**, so try it on machines that do not matter first.
 
 Tested on Linux: SSH, SFTP, tunnels and jump hosts against a real OpenSSH server; FTP against Pure-FTPd, ProFTPD and vsftpd; MikroTik against real RouterOS 7.25.3 and 6.49.17 in virtual machines; RDP with downloads, shared folders and changes of resolution, VNC, Telnet and the MikroTik API against small test servers. The interface was tested under Linux too. No real Windows host, RD Gateway, VNC product or physical MikroTik device has been tried by the developers. H.264, sound, copying files with Ctrl+V, the RD Gateway, the SSH agent and Wake on LAN are built in but untested. Imports were tested with passwords written by the real mRemoteNG; the RDM and WinBox formats are not documented by their makers and were tested only with files made for the tests.
 
@@ -35,6 +35,17 @@ Tested on Linux: SSH, SFTP, tunnels and jump hosts against a real OpenSSH server
 - **Files of an SSH server:** choose **Files** above the terminal. Type a path and press Tab to complete it.
 
 All shortcuts are under **Settings**, **Keyboard**.
+
+### On Linux
+
+Download `RustGate-x86_64.AppImage`, allow it to run (`chmod +x`), and start it. It needs a 64-bit x86 system from 2022 or later, such as Ubuntu 22.04, Debian 12 or Fedora 36, with X11 or with Wayland and XWayland.
+
+It does what the Windows version does, with these differences:
+
+- Copied text goes both ways between your computer and a remote desktop. Files come from the server with the download of RustGate; the other way there are shared folders instead of Ctrl+V.
+- In full screen, Alt+Tab, the Windows key and other shortcuts of the desktop go to the remote desktop (RDP). In a normal window they stay with your desktop.
+- Remote desktops are drawn without H.264.
+- Pictures and texts are saved to the folder for downloads without asking for a name.
 
 ### Files on a remote desktop
 
@@ -82,26 +93,27 @@ The documented RouterOS API can be used instead: choose it under **Connection me
 ## Security
 
 - **Vault.** Connections, passwords and trusted identities are one file, encrypted with XChaCha20-Poly1305 under a key from Argon2id (64 MiB, 3 passes). Changing any byte makes it unreadable. A forgotten master password cannot be recovered.
-- **Server identity.** SSH keys are pinned. RDP, RD Gateway and MikroTik API certificates must be trusted by Windows or pinned by you. Until then the connection is closed before any password is sent. A changed identity shows a warning. On the WinBox port the router instead proves that it knows your password before RustGate sends anything but the user name.
+- **Server identity.** SSH keys are pinned. RDP, RD Gateway and MikroTik API certificates must be trusted by your system or pinned by you. Until then the connection is closed before any password is sent. A changed identity shows a warning. On the WinBox port the router instead proves that it knows your password before RustGate sends anything but the user name.
 - **FTP.** The password is sent only after TLS is on. RustGate never falls back to an unencrypted connection by itself; you have to choose that for the connection.
 - **Websites.** Only `http` and `https` addresses are opened, in your browser.
 - **Locking.** The windows are covered and stored passwords are dropped from memory. Sessions stay connected.
 - **Terminal.** Remote programs cannot read or write your clipboard, and pasted text cannot carry hidden control characters.
 - **Other programs.** Passwords are never passed to `mstsc` or WinBox, because other processes could read them.
-- **Keyboard.** Keys are captured only inside RustGate and only while a remote desktop has focus.
+- **Keyboard.** Keys are captured only inside RustGate and only while a remote desktop has focus. In full screen on Linux, all keys go to it until another window is used.
 - **Copies.** The encrypted vault is copied once a day to `backups` beside it. A copy opens with the master password of its day; changing the master password deletes the older copies.
 
 Limits: VNC, Telnet and plain FTP are not encrypted, and RustGate says so in the session. While a session is open, its password is in memory. The program is not code-signed, so SmartScreen will warn. It has had no independent security audit.
 
-The vault is `%APPDATA%\RustGate\vault.rgvault`. For a portable copy, keep `vault.rgvault` next to the program.
+The vault is `%APPDATA%\RustGate\vault.rgvault`, on Linux `~/.local/share/RustGate/vault.rgvault`. For a portable copy, keep `vault.rgvault` next to the program.
 
 ## Building
 
 On Windows, with Rust, Visual Studio Build Tools, CMake and Ninja: `cargo build --release`.
-On Linux, with `cargo-xwin`, clang, lld, CMake and Ninja: `build/build-windows.sh` writes `dist/RustGate.exe`.
+For Linux, on Linux, with CMake, squashfs-tools, `libasound2-dev` and `libxkbcommon-x11-0`: `build/build-linux.sh` writes `dist/RustGate-x86_64.AppImage`.
+For Windows, on Linux, with `cargo-xwin`, clang, lld, CMake and Ninja: `build/build-windows.sh` writes `dist/RustGate.exe`.
 Tests: `cargo test --workspace`. They start throwaway servers on loopback, including OpenSSH if it is installed.
 
-On GitHub, every change is tested on Windows and Linux, and the program is started once on Windows. Pushing a tag such as `v0.5.0` builds and publishes a release. The results are on the branches `ci-reports` and `release-reports`.
+On GitHub, every change is tested on Windows and Linux, and the program is started once on both. Pushing a tag such as `v0.6.0` builds and publishes a release with both programs. The results are on the branches `ci-reports` and `release-reports`.
 
 ## Layout
 

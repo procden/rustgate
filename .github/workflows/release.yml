@@ -1,21 +1,22 @@
-# Builds the Windows program when a tag like v0.5.0 is pushed, starts it once, and publishes it with the notes from CHANGELOG.md.
+# Builds the programs for Windows and Linux when a tag like v0.6.0 is pushed, starts each once, and publishes them
+# with the notes from CHANGELOG.md.
 name: Release
 on:
   push:
     tags: ["v*"]
 permissions:
-  contents: write
+  contents: read
 defaults:
   run:
     shell: bash
+env:
+  CARGO_TERM_COLOR: never
 jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 120
     env:
       AWS_LC_SYS_PREBUILT_NASM: 1
-      CARGO_TERM_COLOR: never
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -24,19 +25,84 @@ jobs:
           mkdir -p report dist
           rustup toolchain install stable --profile minimal && rustup default stable
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "The tag does not match version $version" | tee report/release.log; exit 1; }
-      - run: cargo build --release --locked -p rustgate 2>&1 | tee report/release.log
-      - run: pwsh .github/scripts/smoke.ps1 target/release/rustgate.exe report 2>&1 | tee -a report/release.log
-      - name: Publish
-        run: |
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "The tag does not match version $version" | tee report/windows.log; exit 1; }
+      - run: cargo build --release --locked -p rustgate 2>&1 | tee report/windows.log
+      - run: pwsh .github/scripts/smoke.ps1 target/release/rustgate.exe report 2>&1 | tee -a report/windows.log
+      - run: |
           cp target/release/rustgate.exe dist/RustGate.exe
           python build/licenses.py dist/THIRD-PARTY-LICENSES.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: program-windows
+          path: dist
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: report-windows
+          path: report
+
+  linux:
+    runs-on: ubuntu-latest
+    # The oldest system to support: a program built on a newer one does not start there.
+    container: ubuntu:22.04
+    timeout-minutes: 120
+    steps:
+      - run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates cmake curl git libasound2-dev libxkbcommon-x11-0 ninja-build pkg-config python3 squashfs-tools
+          curl -sSfL https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: mkdir -p report && build/build-linux.sh 2>&1 | tee report/linux.log
+      - uses: actions/upload-artifact@v7
+        with:
+          name: program-linux
+          path: dist
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: report-linux
+          path: report
+
+  publish:
+    needs: [windows, linux]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: report
+          pattern: report-*
+          merge-multiple: true
+      - name: Both programs were built
+        run: '[ "${{ needs.windows.result }} ${{ needs.linux.result }}" = "success success" ]'
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: program-*
+          merge-multiple: true
+      - name: Start it on Linux
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xdotool imagemagick libgl1-mesa-dri libegl1
+          chmod +x dist/RustGate-x86_64.AppImage
+          .github/scripts/smoke.sh dist/RustGate-x86_64.AppImage report 2>&1 | tee -a report/linux.log
+      - name: Publish
+        run: |
           cp LICENSE-MIT LICENSE-APACHE NOTICE dist/
-          (cd dist && sha256sum RustGate.exe > SHA256SUMS.txt)
+          (cd dist && sha256sum RustGate.exe RustGate-x86_64.AppImage > SHA256SUMS.txt)
           { awk -v v="## ${GITHUB_REF_NAME#v}" '$0 == v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md; cat .github/release-notes.md; } > notes.md
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "RustGate ${GITHUB_REF_NAME#v}" --notes-file notes.md
           gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json url,isDraft,name,body,assets | tee report/release.json
-          cat dist/SHA256SUMS.txt | tee -a report/release.log
+          cat dist/SHA256SUMS.txt | tee report/release.log
       - if: always()
         run: echo "${{ job.status }}" > report/release.result && .github/scripts/report.sh release-reports

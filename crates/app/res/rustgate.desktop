@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=RustGate
+GenericName=Remote connections
+Comment=RDP, SSH, VNC, MikroTik, SFTP and FTP in one encrypted app
+Exec=rustgate
+Icon=rustgate
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=rdp;ssh;vnc;mikrotik;winbox;sftp;ftp;telnet;remote desktop;terminal;
+StartupWMClass=rustgate

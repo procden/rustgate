@@ -31,4 +31,4 @@ body:
   - type: input
     id: server
     attributes:
-      label: Windows version, and what the server runs
+      label: Your system, such as Windows 11 or Fedora 41 with GNOME, and what the server runs

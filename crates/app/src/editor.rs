@@ -264,7 +264,7 @@ impl Editor {
                 });
                 ui.add_space(6.0);
                 ui.checkbox(&mut c.rdp.clipboard, "Share the clipboard");
-                if c.rdp.clipboard { ui.indent("clipboard", |ui| ui.checkbox(&mut c.rdp.clipboard_files, "Files too").on_hover_text("Copy files on one side and paste them on the other. Files copied on the server can also be downloaded faster by RustGate itself.")); }
+                if c.rdp.clipboard { ui.indent("clipboard", |ui| ui.checkbox(&mut c.rdp.clipboard_files, "Files too").on_hover_text(if cfg!(windows) { "Copy files on one side and paste them on the other. Files copied on the server can also be downloaded faster by RustGate itself." } else { "RustGate offers to download files that were copied on the server. To give files to the server, share a folder below." })); }
                 ui.checkbox(&mut c.rdp.sound, "Play remote sound here");
                 ui.checkbox(&mut c.rdp.admin_session, "Connect to the administrative session");
                 ui.add_space(6.0);

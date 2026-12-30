@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Writes the licenses of every library that is part of the Windows program to one text file."""
+"""Writes the licenses of every library that is part of the program to one text file.
+
+Usage: licenses.py [file] [target]
+"""
 import json, pathlib, subprocess, sys
 
-TARGET = "x86_64-pc-windows-msvc"
+TARGET = sys.argv[2] if len(sys.argv) > 2 else "x86_64-pc-windows-msvc"
 out = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "dist/THIRD-PARTY-LICENSES.txt")
 cargo = lambda *a: subprocess.run(["cargo", *a], check=True, capture_output=True, encoding="utf-8").stdout
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0
+
+### Added
+- RustGate for Linux, as an AppImage. It has what the Windows version has, except for copying files to a remote desktop with Ctrl+V, for which there are shared folders.
+
+### Fixed
+- Num Lock and Pause are sent to remote desktops with the codes that servers expect.
+
 ## 0.5.0
 
 ### Added
