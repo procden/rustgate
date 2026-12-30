@@ -129,6 +129,7 @@ pub fn finished(s: &FilesSession, id: u64) -> Job {
 
 /// Everything the file view does, on any kind of server. `root` is the server's empty folder and
 /// `disk` where the same folder is on this computer.
+#[cfg(unix)]
 pub fn exercise(s: &mut FilesSession, root: &str, disk: &std::path::Path) {
     use std::fs;
     let at = |n: &str| if root == "/" { format!("/{n}") } else { format!("{root}/{n}") };

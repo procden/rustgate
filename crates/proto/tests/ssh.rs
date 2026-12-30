@@ -1,3 +1,4 @@
+#![cfg(unix)] // The server is that of Linux.
 mod common;
 use std::{fs, io::{Read as _, Write as _}, os::unix::fs::PermissionsExt as _, process::{Child, Command, Stdio}, sync::{Arc, Mutex, atomic::Ordering::Relaxed}};
 

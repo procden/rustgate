@@ -1,13 +1,16 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, "try/**"]
   pull_request:
 permissions:
   contents: read
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
 jobs:
   test:
     strategy:
@@ -15,13 +18,53 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       AWS_LC_SYS_PREBUILT_NASM: 1
+      CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@v7
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends openssh-server ninja-build libxkbcommon-dev libwayland-dev && sudo mkdir -p /run/sshd
-      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
-      - run: cargo clippy --workspace --all-targets --locked
-      - run: cargo test --workspace --locked
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: mkdir -p report && (rustup toolchain install stable --profile minimal --component clippy && rustup default stable && rustc --version) 2>&1 | tee "report/$RUNNER_OS.log"
+      - name: Tests
+        run: cargo test --workspace --locked --no-fail-fast 2>&1 | tee -a "report/$RUNNER_OS.log"
+      - name: Lints
+        if: always()
+        run: cargo clippy --workspace --all-targets --locked 2>&1 | tee -a "report/$RUNNER_OS.log"
+      - name: Start it on Windows
+        if: always() && runner.os == 'Windows'
+        run: |
+          cargo build -p rustgate --locked 2>&1 | tee -a report/Windows.log
+          pwsh .github/scripts/smoke.ps1 target/debug/rustgate.exe report 2>&1 | tee -a report/Windows.log
+      - if: always()
+        run: echo "${{ job.status }}" > "report/$RUNNER_OS.result"
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: report-${{ runner.os }}
+          path: report
+  report:
+    needs: test
+    if: ${{ !cancelled() && github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: report
+          pattern: report-*
+          merge-multiple: true
+      - run: .github/scripts/report.sh ci-reports
