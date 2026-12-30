@@ -6016,7 +6016,7 @@ dependencies = [
  "fiat-crypto",
  "futures-util",
  "getrandom 0.4.4",
- "hmac 0.12.1",
+ "hmac 0.13.0",
  "ironrdp-client",
  "ironrdp-cliprdr",
  "ironrdp-cliprdr-native",

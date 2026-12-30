@@ -18,7 +18,7 @@ curve25519-dalek = "5"
 fiat-crypto = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
-hmac = "0.12"
+hmac = "0.13"
 ironrdp-client = { version = "0.3", default-features = false, features = ["rustls", "gateway", "clipboard", "rdpdr"] }
 ironrdp-cliprdr = "0.10"
 ironrdp-core = "0.3"
