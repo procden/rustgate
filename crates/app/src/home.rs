@@ -90,7 +90,7 @@ fn title(ui: &mut Ui, glyph: &str, color: egui::Color32, text: &str, below: &str
         egui::Frame::new().fill(color.gamma_multiply(0.15)).corner_radius(12).inner_margin(11).show(ui, |ui| ui.label(RichText::new(glyph).size(28.0).color(color)));
         ui.vertical(|ui| {
             ui.add_space(3.0);
-            ui.add(egui::Label::new(RichText::new(text).size(23.0).strong()).truncate());
+            ui.add(egui::Label::new(theme::name(text, 23.0, Some(ui.visuals().strong_text_color()))).truncate());
             if !below.is_empty() { ui.weak(below); }
         });
     });
@@ -229,10 +229,10 @@ fn table(ui: &mut Ui, db: &Database, items: &[&Connection], open: &BTreeSet<&str
             if r.hovered() { ui.painter().rect_filled(rect, 6.0, ui.visuals().widgets.hovered.weak_bg_fill); }
             ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(6.0, 0.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
                 ui.label(RichText::new(theme::protocol_icon(c.protocol)).size(17.0).color(theme::protocol(ui, c.protocol)));
-                let cell = |ui: &mut Ui, w: f32, text: RichText| { ui.allocate_ui_with_layout(vec2(w, 28.0), Layout::left_to_right(Align::Center), |ui| { ui.set_min_width(w); ui.add(egui::Label::new(text).truncate().selectable(false)) }); };
-                cell(ui, width * 0.30, RichText::new(c.display_name()));
-                cell(ui, width * 0.26, RichText::new(c.address()).weak());
-                cell(ui, width * 0.15, RichText::new(db.with_login(c).username.clone()).weak());
+                let cell = |ui: &mut Ui, w: f32, text: egui::WidgetText| { ui.allocate_ui_with_layout(vec2(w, 28.0), Layout::left_to_right(Align::Center), |ui| { ui.set_min_width(w); ui.add(egui::Label::new(text).truncate().selectable(false)) }); };
+                cell(ui, width * 0.30, theme::name(c.display_name(), 14.0, None));
+                cell(ui, width * 0.26, RichText::new(c.address()).weak().into());
+                cell(ui, width * 0.15, RichText::new(db.with_login(c).username.clone()).weak().into());
                 if open.contains(c.id.as_str()) { theme::dot(ui, theme::ok(ui)); ui.label("Connected"); } else if c.protocol != Protocol::Web && c.via.is_empty() { checks.show(ui, &c.id) }
             });
             if r.double_clicked() { *action = Some(Action::Open(c.id.clone())) } else if r.clicked() { *action = Some(Action::Show(c.id.clone())) }
@@ -263,7 +263,7 @@ fn card(ui: &mut Ui, c: &Connection, width: f32, ago: bool) -> egui::Response {
     if let Some(m) = theme::mark(ui, c.color) { p.rect_filled(egui::Rect::from_min_size(rect.min + vec2(0.0, 14.0), vec2(3.0, rect.height() - 28.0)), 2.0, m); }
     p.text(rect.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, theme::protocol_icon(c.protocol), FontId::proportional(24.0), theme::protocol(ui, c.protocol));
     let x = rect.left() + 50.0;
-    let line = |text: String, size: f32, color| egui::WidgetText::from(RichText::new(text).size(size).color(color)).into_galley(ui, Some(egui::TextWrapMode::Truncate), rect.right() - x - 10.0, FontId::proportional(size));
+    let line = |text: String, size: f32, color| theme::name(&text, size, Some(color)).into_galley(ui, Some(egui::TextWrapMode::Truncate), rect.right() - x - 10.0, FontId::proportional(size));
     p.galley(egui::pos2(x, rect.top() + 12.0), line(c.display_name().into(), 14.0, v.strong_text_color()), v.text_color());
     let mut detail = if c.name.is_empty() { c.protocol.label().to_owned() } else { c.host.clone() };
     if ago { detail += &format!("  ·  {}", theme::since(c.last_used)) }

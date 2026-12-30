@@ -26,6 +26,9 @@ for p in sorted(meta["packages"], key=lambda p: (p["name"], p["version"])):
         text = "\n".join(l.rstrip() for l in f.read_text("utf-8", "replace").strip().splitlines())
         texts.setdefault(text, []).append(name)
 
+for f in sorted(pathlib.Path(__file__).parent.parent.glob("crates/app/res/fonts/*.txt")):
+    texts.setdefault(f.read_text("utf-8").strip(), []).append("Font " + f.stem.rsplit("-", 1)[0])
+
 rule = "\n\n" + "=" * 80 + "\n"
 parts = ["RustGate contains these libraries. Their license texts follow.\n\n" + "\n".join(listed)]
 if missing:

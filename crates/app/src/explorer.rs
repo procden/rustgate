@@ -577,7 +577,7 @@ pub fn job_row(ui: &mut Ui, j: &Job) -> Option<JobDo> {
     ui.push_id(j.id, |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new(g).size(17.0).color(color)).on_hover_text(if j.upload { "Upload" } else { "Download" });
-            let name = |ui: &mut Ui| { ui.add(egui::Label::new(&j.name).truncate()).on_hover_text(format!("{} → {}", j.from, j.to)); };
+            let name = |ui: &mut Ui| { ui.add(egui::Label::new(theme::name(&j.name, 14.0, None)).truncate()).on_hover_text(format!("{} → {}", j.from, j.to)); };
             if !narrow {
                 ui.allocate_ui_with_layout(egui::vec2((ui.available_width() * 0.34).max(120.0), 24.0), Layout::left_to_right(Align::Center), |ui| { ui.set_min_width(ui.available_width()); name(ui) });
             }
@@ -726,7 +726,7 @@ fn pane(ui: &mut Ui, p: &mut Pane, title: &str, picture: &str, hidden: bool, bot
             row.col(|ui| {
                 let color = if e.kind == Kind::Folder { theme::ACCENT } else { ui.visuals().weak_text_color() };
                 ui.label(RichText::new(glyph(e)).size(16.0).color(color));
-                ui.add(egui::Label::new(&e.name).truncate().selectable(false));
+                ui.add(egui::Label::new(theme::name(&e.name, 14.0, None)).truncate().selectable(false));
             });
             row.col(|ui| { if e.kind == Kind::File { ui.add(egui::Label::new(RichText::new(theme::bytes(e.size)).weak()).selectable(false)); } });
             if dates { row.col(|ui| { if let Some(t) = e.modified { ui.add(egui::Label::new(RichText::new(theme::date(t, "%Y-%m-%d %H:%M")).weak()).selectable(false)); } }); }

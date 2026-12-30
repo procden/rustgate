@@ -443,10 +443,14 @@ pub struct TerminalSettings {
     pub scheme: String,
     /// Font family; empty for the built-in one.
     pub font: String,
-    /// Font for Persian, Arabic and Hebrew; empty for one chosen by the system.
+    /// Font for Persian, Arabic and Hebrew; empty for the built-in one.
     pub rtl_font: String,
     /// Puts right-to-left text in reading order. Off for programs that already do so themselves.
     pub rtl: bool,
+    /// Puts lines that run from right to left at the right edge.
+    pub rtl_align: bool,
+    /// Lets programs on the server use the mouse, as tmux and htop do.
+    pub mouse: bool,
     pub cursor: Cursor,
     pub scrollback: u32,
     pub copy_on_select: bool,
@@ -458,7 +462,7 @@ pub struct TerminalSettings {
 
 impl Default for TerminalSettings {
     fn default() -> Self {
-        Self { scheme: String::new(), font: String::new(), rtl_font: String::new(), rtl: true, cursor: Cursor::Block, scrollback: 10_000, copy_on_select: false, right_click_paste: false, warn_multiline_paste: true }
+        Self { scheme: String::new(), font: String::new(), rtl_font: String::new(), rtl: true, rtl_align: false, mouse: true, cursor: Cursor::Block, scrollback: 10_000, copy_on_select: false, right_click_paste: false, warn_multiline_paste: true }
     }
 }
 

@@ -5,6 +5,10 @@ The WinBox protocol support is an own implementation that follows research publi
 - Margin Research, https://github.com/MarginResearch/mikrotik_authentication (Apache License 2.0)
 - Tenable, https://github.com/tenable/routeros (BSD 3-Clause License)
 
+The program contains these fonts, whose licenses are beside them in crates/app/res/fonts:
+- Vazir Code by Saber Rastikerdar, based on DejaVu and Bitstream Vera (Bitstream Vera License)
+- Vazirmatn by the Vazirmatn Project Authors (SIL Open Font License 1.1), on Linux
+
 The licenses of all libraries in the program are in THIRD-PARTY-LICENSES.txt, which comes with
 every release and is made by build/licenses.py.
 

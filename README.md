@@ -11,7 +11,7 @@ A remote connection manager for Windows and Linux, written in Rust. One program 
 | **Sessions** | Tabs, side by side, own windows, full screen, moving between them without reconnecting, the same server several times, reconnecting on its own, reopening after a restart | |
 | **RDP** | NLA, RD Gateway, H.264, resolution, scaling and quality, clipboard, local drives and folders on the server, downloads that resume, sound, admin session, view only, screenshots | Printers, several monitors, RemoteApp |
 | **SSH** | Passwords, keys (OpenSSH and PuTTY), one-time codes, SSH agent, tunnels, SOCKS proxy, jump hosts, files beside the terminal, find, recording, fonts, colours, snippets | X11 |
-| **Terminal text** | UTF-8 and older encodings such as Windows-1256; Persian, Arabic and Hebrew joined and from right to left | |
+| **Terminal text** | UTF-8 and older encodings such as Windows-1256; Persian, Arabic and Hebrew in reading order, joined, with a font of their own; mixed paragraphs, paths and tables | |
 | **SFTP and FTP** | Two panes, folders, several copies at once, large files over several connections, pausing and resuming, conflicts, editing text files, renaming, permissions, search, Tab completion of paths; FTP with TLS or without | Keeping two folders in step |
 | **VNC** | ZRLE, TRLE, CopyRect, scaling, view only, through an SSH server | Encryption of its own, Tight |
 | **MikroTik** | Connects through the WinBox port alone; 26 sections with live tables, add, edit, enable, disable and remove; terminal; opens the real WinBox | Safe Mode, graphs, file transfer. MAC addresses open in WinBox only |

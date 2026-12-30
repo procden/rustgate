@@ -6,14 +6,14 @@ use alacritty_terminal::{
     grid::{Dimensions as _, Scroll},
     index::{Column, Line, Point, Side},
     selection::{Selection, SelectionType},
-    term::{TermMode, cell::Flags},
+    term::{Term, TermMode, cell::Flags},
     vte::ansi::{Color, CursorShape, NamedColor},
 };
-use egui::{text::{LayoutJob, TextFormat}, Align2, Color32, Event, FontId, Key, Pos2, Rect, Sense, Ui, Vec2, vec2};
+use egui::{Align2, Color32, Event, FontId, Key, Pos2, Rect, Sense, Ui, Vec2, vec2};
 use rustgate_core::model::{Cursor, TerminalSettings};
-use rustgate_proto::terminal::{Shell, Size};
+use rustgate_proto::terminal::{Replies, Shell, Size};
 
-use crate::{bidi, fonts, keys, sidebar::item, theme::{self, icon}};
+use crate::{bidi::{self, Order}, fonts, keys, sidebar::item, theme::{self, icon}};
 
 /// Background, text, and the sixteen colours programs choose from.
 pub struct Scheme { pub name: &'static str, pub bg: u32, pub fg: u32, select: u32, base: [u32; 16] }
@@ -114,13 +114,26 @@ pub struct TermView {
     options: Option<TerminalSettings>,
     focus: bool,
     had_focus: bool,
-    /// Show right-to-left text in reading order.
+    /// Show right-to-left text in reading order, and begin it at the right edge.
     rtl: bool,
+    align: bool,
+    /// The mouse button is down and selects text.
+    selecting: bool,
+    /// And has been moved since.
+    moved: bool,
+    /// When and where the button went down last, and how often in a row.
+    click: (f64, Pos2, u8),
+    /// Rows that are still to be scrolled while the mouse is above or below the text.
+    pull: f32,
+    /// Where a program last heard of the mouse.
+    told: Point,
+    /// Until when to say that Shift selects text.
+    hint: f64,
 }
 
 impl TermView {
     pub fn new() -> Self {
-        Self { zoom: None, pinch: 0.0, size: Size { cols: 80, rows: 24 }, wheel: 0.0, button: None, find: None, paste: None, options: None, focus: true, had_focus: false, rtl: true }
+        Self { zoom: None, pinch: 0.0, size: Size { cols: 80, rows: 24 }, wheel: 0.0, button: None, find: None, paste: None, options: None, focus: true, had_focus: false, rtl: true, align: false, selecting: false, moved: false, click: (0.0, Pos2::ZERO, 0), pull: 0.0, told: Point::default(), hint: 0.0 }
     }
 
     /// Opens the search bar, or goes back to it.
@@ -134,7 +147,7 @@ impl TermView {
             s.terminal.lock().expect("lock").configure(o.scrollback.clamp(100, 200_000) as usize, shape);
             self.options = Some(o.clone());
         }
-        self.rtl = o.rtl;
+        (self.rtl, self.align) = (o.rtl, o.rtl_align);
         let colors = scheme(&o.scheme);
         if self.find.is_some() { self.find_bar(ui, s) }
         let font = FontId::new(font_size, fonts::family(ui.ctx(), &o.font, false));
@@ -147,7 +160,7 @@ impl TermView {
             self.size = size;
             s.resize(size);
         }
-        if response.clicked() || response.drag_started() || std::mem::take(&mut self.focus) || theme::is_front(ui.ctx()) && ui.memory(|m| m.focused().is_none() && m.top_modal_layer().is_none()) {
+        if response.is_pointer_button_down_on() || std::mem::take(&mut self.focus) || theme::is_front(ui.ctx()) && ui.memory(|m| m.focused().is_none() && m.top_modal_layer().is_none()) {
             response.request_focus();
         }
         let focused = response.has_focus();
@@ -159,6 +172,7 @@ impl TermView {
         self.had_focus = focused;
         self.mouse(ui, s, o, &response, origin, cell);
         self.menu(s, o, &response);
+        if !self.selecting { s.terminal.lock().expect("lock").release() }
         self.paint(ui, s, colors, rect, origin, cell, &font, &o.rtl_font, focused);
         if response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
@@ -240,7 +254,7 @@ impl TermView {
     }
 
     fn menu(&mut self, s: &Shell, o: &TerminalSettings, r: &egui::Response) {
-        if o.right_click_paste || self.reports(s, false) { return }
+        if o.right_click_paste || self.reports(s, o, false) { return }
         r.context_menu(|ui| {
             ui.set_width(200.0);
             let selected = s.terminal.lock().expect("lock").term.selection_to_string().filter(|t| !t.is_empty());
@@ -305,29 +319,34 @@ impl TermView {
     }
 
     /// Whether the program on the server handles the mouse itself.
-    fn reports(&self, s: &Shell, shift: bool) -> bool {
+    fn reports(&self, s: &Shell, o: &TerminalSettings, shift: bool) -> bool {
         let mode = *s.terminal.lock().expect("lock").term.mode();
-        mode.intersects(TermMode::MOUSE_MODE) && mode.contains(TermMode::SGR_MOUSE) && !shift
+        o.mouse && mode.intersects(TermMode::MOUSE_MODE) && mode.contains(TermMode::SGR_MOUSE) && !shift
+    }
+
+    /// The cell shown at a place, and which half of it. Places outside belong to the closest cell.
+    fn cell_at(&self, t: &Term<Replies>, rel: Vec2) -> (Point, Side) {
+        let row = (rel.y.max(0.0) as usize).min(self.size.rows - 1);
+        let (cell, end) = match orders(t, self.align).get(row) {
+            Some(Some(o)) if self.rtl => o.pointed(rel.x),
+            _ => { let column = (rel.x.max(0.0) as usize).min(self.size.cols - 1); (column, rel.x - column as f32 >= 0.5) }
+        };
+        (Point::new(Line(row as i32 - t.grid().display_offset() as i32), Column(cell)), if end { Side::Right } else { Side::Left })
     }
 
     fn mouse(&mut self, ui: &Ui, s: &Shell, o: &TerminalSettings, r: &egui::Response, origin: Pos2, cell: Vec2) {
-        let Some(pos) = r.interact_pointer_pos().or(r.hover_pos()) else { return };
-        // A selection starts where the button went down; by now a quick mouse is somewhere else.
-        let pos = if r.drag_started() { ui.input(|i| i.pointer.press_origin()).unwrap_or(pos) } else { pos };
-        let rel = (pos - origin) / cell;
-        let mut col = (rel.x.max(0.0) as usize).min(self.size.cols - 1);
-        let row = (rel.y.max(0.0) as usize).min(self.size.rows - 1);
-        let mut side = if rel.x.fract() < 0.5 { Side::Left } else { Side::Right };
-        let report = self.reports(s, ui.input(|i| i.modifiers.shift));
+        // Two clicks can come within one frame.
+        let presses = ui.input(|i| i.events.iter().filter(|e| matches!(e, Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. })).count());
+        let (held, now, dt, modifiers) = ui.input(|i| ( i.pointer.primary_down(), i.time, i.stable_dt.min(0.1), i.modifiers));
+        let Some(pos) = ui.input(|i| i.pointer.interact_pos()).filter(|_| self.selecting || r.contains_pointer() || r.is_pointer_button_down_on() || self.button.is_some()) else {
+            // The mouse left the window, or the button was released elsewhere.
+            if !held { self.selecting = false }
+            return;
+        };
+        let report = self.reports(s, o, modifiers.shift) && !self.selecting;
         let mut t = s.terminal.lock().expect("lock");
-        // The cell shown there may be another one.
-        let cells = &t.term.grid()[Line(row as i32 - t.term.grid().display_offset() as i32)];
-        if self.rtl && col < cells.len() && let Some(o) = bidi::order(&cells[..].iter().map(|c| c.c).collect::<Vec<_>>()) {
-            col = o.cell[col];
-            if o.rtl[col] { side = if side == Side::Left { Side::Right } else { Side::Left } }
-        }
+        let rel = (pos - origin) / cell;
         let mode = *t.term.mode();
-        let sgr = |b: u8, down: bool| format!("\x1b[<{b};{};{}{}", col + 1, row + 1, if down { 'M' } else { 'm' });
         let mut out = String::new();
 
         if r.hovered() {
@@ -336,49 +355,76 @@ impl TermView {
             self.wheel += ui.input(|i| i.smooth_scroll_delta().y) / cell.y;
             let lines = self.wheel.trunc();
             self.wheel -= lines;
-            for _ in 0..lines.abs() as usize {
+            if lines != 0.0 {
                 if report {
-                    out += &sgr(if lines > 0.0 { 64 } else { 65 }, true);
+                    let p = self.cell_at(&t.term, rel).0;
+                    for _ in 0..lines.abs() as usize { out += &sgr(&t.term, p, if lines > 0.0 { 64 } else { 65 }, true) }
                 } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
-                    out += if lines > 0.0 { "\x1bOA" } else { "\x1bOB" };
+                    for _ in 0..lines.abs() as usize { out += if lines > 0.0 { "\x1bOA" } else { "\x1bOB" } }
+                } else {
+                    t.term.scroll_display(Scroll::Delta(lines as i32));
                 }
-            }
-            if out.is_empty() && lines != 0.0 {
-                t.term.scroll_display(Scroll::Delta(lines as i32));
             }
         }
 
         if report {
             let down = ui.input(|i| [i.pointer.primary_down(), i.pointer.middle_down(), i.pointer.secondary_down()]).iter().position(|d| *d).map(|b| b as u8);
+            let p = if down.is_some() || self.button.is_some() { self.cell_at(&t.term, rel).0 } else { self.told };
             if down != self.button && (r.hovered() || down.is_none()) {
-                if let Some(b) = self.button { out += &sgr(b, false) }
-                if let Some(b) = down { out += &sgr(b, true) }
-                self.button = down;
+                if let Some(b) = self.button { out += &sgr(&t.term, p, b, false) }
+                if let Some(b) = down { out += &sgr(&t.term, p, b, true) }
+                (self.button, self.told) = (down, p);
+            } else if let Some(b) = self.button && p != self.told {
+                // Programs that want to know mark text themselves. For others there is a hint.
+                if mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) { out += &sgr(&t.term, p, 32 + b, true) }
+                if b == 0 { self.hint = now + 4.0 }
+                self.told = p;
             }
         } else {
-            let point = Point::new(Line(row as i32 - t.term.grid().display_offset() as i32), Column(col));
-            let mut done = false;
-            if r.triple_clicked() {
-                t.term.selection = Some(Selection::new(SelectionType::Lines, point, side));
-                done = true;
-            } else if r.double_clicked() {
-                t.term.selection = Some(Selection::new(SelectionType::Semantic, point, side));
-                done = true;
-            } else if r.drag_started_by(egui::PointerButton::Primary) {
-                t.term.selection = Some(Selection::new(SelectionType::Simple, point, side));
-            } else if r.dragged_by(egui::PointerButton::Primary) {
-                if let Some(sel) = &mut t.term.selection { sel.update(point, side) }
-            } else if r.drag_stopped_by(egui::PointerButton::Primary) {
-                done = true;
-            } else if r.clicked() {
-                t.term.selection = None;
+            self.button = None;
+            if presses > 0 && (r.is_pointer_button_down_on() || r.clicked() || r.contains_pointer() && !held) {
+                // Handled when the button goes down, so that text is marked from the very first movement.
+                let at = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
+                let (point, side) = self.cell_at(&t.term, (at - origin) / cell);
+                let again = now - self.click.0 < 0.4 && at.distance(self.click.1) < 5.0;
+                self.click = (now, at, (if again { self.click.2 + presses as u8 - 1 } else { presses as u8 - 1 }) % 3 + 1);
+                let started = match self.click.2 {
+                    2 if t.select_address(point) => true,
+                    1 if modifiers.shift && !mode.intersects(TermMode::MOUSE_MODE) && t.term.selection.is_some() => { if let Some(sel) = &mut t.term.selection { sel.update(point, side) } true }
+                    _ => false,
+                };
+                if !started {
+                    let kind = match self.click.2 { 2 => SelectionType::Semantic, 3 => SelectionType::Lines, _ if modifiers.alt => SelectionType::Block, _ => SelectionType::Simple };
+                    t.term.selection = Some(Selection::new(kind, point, side));
+                }
+                (self.selecting, self.told, self.moved) = (true, point, false);
+            }
+            if self.selecting {
+                self.moved |= pos.distance(self.click.1) > 3.0;
+                // Above or below the text it scrolls on, faster the further away the mouse is.
+                let beyond = if pos.y <= r.rect.top() + 1.0 { (r.rect.top() - pos.y).max(1.0) } else if pos.y >= r.rect.bottom() - 2.0 { (r.rect.bottom() - pos.y).min(-1.0) } else { 0.0 } / cell.y;
+                if held {
+                    t.hold();
+                    self.pull = if beyond == 0.0 { 0.0 } else { self.pull + beyond.signum() * (5.0 + beyond.abs() * 8.0).min(200.0) * dt };
+                    let lines = self.pull.trunc();
+                    self.pull -= lines;
+                    if lines != 0.0 { t.term.scroll_display(Scroll::Delta(lines as i32)) }
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(if beyond == 0.0 { 300 } else { 16 }));
+                }
+                // A click with a hand that is not quite still marks nothing, and a double click has already marked what it means.
+                let (point, side) = self.cell_at(&t.term, rel);
+                if self.moved && let Some(sel) = &mut t.term.selection { sel.update(point, side) }
+                if !held {
+                    // A plain click selects nothing, but is where Shift and a click go on from.
+                    self.selecting = false;
+                    if o.copy_on_select && let Some(text) = t.term.selection_to_string().filter(|t| !t.trim().is_empty()) { ui.ctx().copy_text(text) }
+                }
             } else if r.secondary_clicked() && o.right_click_paste {
                 match t.term.selection_to_string().filter(|t| !t.is_empty()) {
                     Some(text) => { ui.ctx().copy_text(text); t.term.selection = None }
                     None => { self.focus = true; ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste) }
                 }
             }
-            if done && o.copy_on_select && let Some(text) = t.term.selection_to_string().filter(|t| !t.trim().is_empty()) { ui.ctx().copy_text(text) }
         }
         drop(t);
         if !out.is_empty() {
@@ -401,7 +447,14 @@ impl TermView {
             let shown = -offset..self.size.rows as i32 - offset;
             for (i, h) in f.hits.iter().enumerate() { for p in h.iter().filter(|p| shown.contains(&p.line.0)) { if i == f.at { current.insert(*p) } else { found.insert(*p) }; } }
         }
-        let mut rows = Rows { p: &p, origin, cell, font, rtl_font, rtl: self.rtl, back, row: vec![], line: 0 };
+        let orders = if self.rtl { orders(&t.term, self.align) } else { vec![] };
+        // Letters of a font for terminals become exactly as wide as the cells.
+        let family = fonts::family(ui.ctx(), rtl_font, true);
+        let widths = |size: f32| ui.ctx().fonts_mut(|f| ['ا', 'س', 'م'].map(|c| f.glyph_width(&FontId::new(size, family.clone()), c)));
+        let w = widths(font.size);
+        let even = w[0] > 0.0 && w.iter().all(|x| (x - w[0]).abs() < 0.01);
+        let rtl_font = FontId::new(if even { font.size * cell.x / w[0] } else { font.size }, family);
+        let mut rows = Rows { p: &p, origin, cell, font, rtl_font: &rtl_font, even, orders: &orders, back, row: vec![], line: 0 };
         for c in content.display_iter {
             let line = c.point.line.0 + offset;
             if line != rows.line { rows.paint(); rows.line = line }
@@ -428,6 +481,13 @@ impl TermView {
             });
         }
         rows.paint();
+        if self.hint > ui.input(|i| i.time) {
+            let g = p.layout_no_wrap("This program uses the mouse. Hold Shift to select text.".into(), FontId::proportional(13.0), front);
+            let r = Rect::from_center_size(egui::pos2(rect.center().x, rect.bottom() - 24.0), g.size() + vec2(20.0, 10.0));
+            p.rect_filled(r, 6.0, rgb(colors.select));
+            p.galley(r.min + vec2(10.0, 5.0), g, front);
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        }
         if offset > 0 {
             let total = t.term.grid().history_size().max(1);
             let g = p.layout_no_wrap(format!("{offset} / {total} lines back"), FontId::proportional(12.0), front);
@@ -443,16 +503,16 @@ impl TermView {
 struct Cell { ch: char, marks: Option<String>, fg: Color32, bg: Color32, front: Color32, line: bool, wide: bool, skip: bool, cursor: u8 }
 
 /// Draws row by row.
-struct Rows<'a> { p: &'a egui::Painter, origin: Pos2, cell: Vec2, font: &'a FontId, rtl_font: &'a str, rtl: bool, back: Color32, row: Vec<Cell>, line: i32 }
+struct Rows<'a> { p: &'a egui::Painter, origin: Pos2, cell: Vec2, font: &'a FontId, rtl_font: &'a FontId, even: bool, orders: &'a [Option<Order>], back: Color32, row: Vec<Cell>, line: i32 }
 
 impl Rows<'_> {
     fn at(&self, col: usize, cols: usize) -> Rect { Rect::from_min_size(self.origin + vec2(col as f32 * self.cell.x, self.line as f32 * self.cell.y), vec2(cols as f32 * self.cell.x, self.cell.y)) }
 
     fn paint(&mut self) {
         let row = std::mem::take(&mut self.row);
-        let order = if self.rtl && row.iter().any(|c| bidi::is_rtl(c.ch)) { bidi::order(&row.iter().map(|c| c.ch).collect::<Vec<_>>()) } else { None };
-        let place = |col: usize| order.as_ref().map_or(col, |o| o.cell[col]);
-        let is_rtl = |i: usize| order.as_ref().is_some_and(|o| o.rtl[i]);
+        let order = usize::try_from(self.line).ok().and_then(|n| self.orders.get(n)).and_then(|o| o.as_ref()).filter(|o| o.cell.len() == row.len());
+        let place = |col: usize| order.map_or(col, |o| o.cell[col]);
+        let is_rtl = |i: usize| order.is_some_and(|o| o.rtl[i]);
 
         // Backgrounds first, as letters may reach a little into the next cell.
         let mut col = 0;
@@ -468,9 +528,19 @@ impl Rows<'_> {
             if c.skip { col += 1; continue }
             let start = col;
             if is_rtl(place(col)) {
-                // A word is drawn as a whole, because its letters are joined. Blanks between words keep their width.
-                while col < row.len() && is_rtl(place(col)) && (row[place(col)].ch == ' ') == (c.ch == ' ') { col += 1 }
-                if c.ch != ' ' { self.word(&row, place(col - 1)..place(start) + 1, start) }
+                // A word is drawn as a whole, because its letters are joined. Other signs have cells of their own.
+                let letter = bidi::is_rtl(c.ch);
+                col += 1;
+                while letter && col < row.len() && is_rtl(place(col)) && bidi::is_rtl(row[place(col)].ch) && !row[place(col)].skip { col += 1 }
+                if letter { self.word(&row, place(col - 1)..place(start) + 1, start) } else if c.ch != ' ' {
+                    // The second cell of a wide sign is on its left here.
+                    let area = self.at(if c.wide { start.saturating_sub(1) } else { start }, 1);
+                    self.p.text(area.min, Align2::LEFT_TOP, bidi::mirrored(c.ch), self.font.clone(), c.fg);
+                }
+            } else if bidi::is_rtl(c.ch) {
+                // Digits, and letters of programs that reverse the text themselves.
+                col += 1;
+                self.word(&row, place(start)..place(start) + 1, start);
             } else {
                 // Only ASCII is merged: glyphs from other fonts may not be exactly one cell wide.
                 let plain = |c: &Cell| c.ch.is_ascii() && c.marks.is_none() && !c.skip;
@@ -483,7 +553,7 @@ impl Rows<'_> {
         }
 
         for (i, c) in row.iter().enumerate().filter(|(_, c)| c.line || c.cursor > 0) {
-            let area = self.at(order.as_ref().map_or(i, |o| o.column[i]), 1 + usize::from(c.wide));
+            let area = self.at(order.map_or(i, |o| o.column[i]), 1 + usize::from(c.wide));
             if c.line { self.p.hline(area.x_range(), area.max.y - 1.0, (1.0, c.fg)); }
             // Text goes on to the left of a cursor in right-to-left text.
             let bar = if is_rtl(i) { area.right() - 2.0 } else { area.left() };
@@ -502,28 +572,65 @@ impl Rows<'_> {
     fn word(&self, row: &[Cell], cells: std::ops::Range<usize>, col: usize) {
         let area = self.at(col, cells.len());
         let ctx = self.p.ctx();
-        let strong = cells.clone().any(|i| bidi::is_rtl(row[i].ch));
-        let font = fonts::family(ctx, self.rtl_font, true);
-        let layout = |size: f32| {
-            let mut job = LayoutJob::default();
-            job.wrap.max_width = f32::INFINITY;
-            for i in cells.clone() {
-                let c = &row[i];
-                // Punctuation alone does not tell the direction, so it is turned here.
-                let mut text = String::from(if strong { c.ch } else { bidi::mirrored(c.ch) });
-                text += c.marks.as_deref().unwrap_or_default();
-                job.append(&text, 0.0, TextFormat::simple(FontId::new(size, font.clone()), c.fg));
-            }
-            ctx.fonts_mut(|f| f.layout_job(job))
-        };
-        let mut g = layout(self.font.size);
+        let mut text = String::new();
+        for c in &row[cells.clone()] { text.push(c.ch); text.extend(c.marks.iter().flat_map(|m| m.chars()).filter(|m| !bidi::is_control(*m))) }
+        let layout = |size: f32| ctx.fonts_mut(|f| f.layout_no_wrap(text.clone(), FontId::new(size, self.rtl_font.family.clone()), Color32::PLACEHOLDER));
+        let mut g = layout(self.rtl_font.size);
         let width = g.size().x;
         // Most fonts are narrower than the cells. A wider one has to shrink.
-        if width > area.width() + 0.5 { g = layout(self.font.size * area.width() / width) }
+        if width > area.width() + 0.5 { g = layout(self.rtl_font.size * area.width() / width) }
         let baseline = |g: &egui::Galley| g.rows.first().and_then(|r| Some(r.pos.y + r.row.glyphs.first()?.pos.y)).unwrap_or_default();
         let line = baseline(&ctx.fonts_mut(|f| f.layout_no_wrap("M".into(), self.font.clone(), self.back)));
-        self.p.galley(egui::pos2(area.right() - g.size().x, area.top() + line - baseline(&g)), g, self.back);
+        // Digits stand in their cell, words of a narrow font at its beginning.
+        let x = if self.even || cells.len() > 1 { area.right() - g.size().x } else { area.center().x - g.size().x / 2.0 };
+        let at = egui::pos2(x, area.top() + line - baseline(&g));
+        let main = row[cells.start].fg;
+        if row[cells.clone()].iter().all(|c| c.fg == main) { self.p.galley(at, g, main); return }
+        // Several colours: the word stays whole, so that its letters stay joined, and each cell shows its part.
+        for (n, i) in cells.clone().enumerate() {
+            let own = self.at(col + cells.len() - 1 - n, 1).expand2(vec2(0.0, self.cell.y));
+            self.p.with_clip_rect(own.intersect(self.p.clip_rect())).galley(at, g.clone(), row[i].fg);
+        }
     }
+}
+
+/// How the rows on screen are ordered. Empty if there is no right-to-left text.
+fn orders(t: &Term<Replies>, align: bool) -> Vec<Option<Order>> {
+    const FAR: i32 = 60;
+    let (grid, cols) = (t.grid(), t.columns());
+    let has = |row: i32| grid[Line(row)][..].iter().any(|c| bidi::is_rtl(c.c));
+    let wrapped = |row: i32| grid[Line(row)][Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+    let (top, rows) = (-(grid.display_offset() as i32), grid.screen_lines() as i32);
+    if !(top..top + rows).any(has) { return vec![] }
+    // The direction may depend on what is above the screen.
+    let mut row = top;
+    while row > t.topmost_line().0 && top - row < FAR && (wrapped(row - 1) || has(row - 1)) { row -= 1 }
+    let mut out: Vec<Option<Order>> = (0..rows).map(|_| None).collect();
+    let mut before = None;
+    while row < top + rows {
+        let mut end = row;
+        while end < t.bottommost_line().0 && end - row < 2 * FAR && wrapped(end) { end += 1 }
+        let mut cells: Vec<bidi::Cell> = Vec::with_capacity(cols * (end - row + 1) as usize);
+        for r in row..=end {
+            for c in &grid[Line(r)][..] {
+                // The second cell of a wide letter goes with the first.
+                let ch = if c.flags.contains(Flags::WIDE_CHAR_SPACER) { cells.last().map_or(' ', |c| c.ch) } else { c.c };
+                cells.push(bidi::Cell { ch, marks: c.zerowidth().map(<[char]>::to_vec).unwrap_or_default() });
+            }
+        }
+        let (list, next) = bidi::line(&cells, cols, before, align);
+        before = next;
+        for (n, o) in list.into_iter().enumerate() {
+            if let Some(place) = usize::try_from(row + n as i32 - top).ok().and_then(|i| out.get_mut(i)) { *place = Some(o) }
+        }
+        row = end + 1;
+    }
+    out
+}
+
+/// What programs are told about the mouse.
+fn sgr(t: &Term<Replies>, p: Point, button: u8, down: bool) -> String {
+    format!("\x1b[<{button};{};{}{}", p.column.0 + 1, p.line.0 + t.grid().display_offset() as i32 + 1, if down { 'M' } else { 'm' })
 }
 
 /// Draws the first lines of a terminal, without a keyboard or mouse.
@@ -532,7 +639,7 @@ pub fn preview(ui: &mut Ui, s: &Shell, o: &TerminalSettings, font_size: f32) {
     let cell = ui.ctx().fonts_mut(|f| vec2(f.glyph_width(&font, 'M'), f.row_height(&font)));
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), cell.y * 2.0 + 20.0), Sense::hover());
     let ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-    TermView { rtl: o.rtl, ..TermView::new() }.paint(&ui, s, scheme(&o.scheme), rect, rect.min + vec2(12.0, 10.0), cell, &font, &o.rtl_font, false);
+    TermView { rtl: o.rtl, align: o.rtl_align, ..TermView::new() }.paint(&ui, s, scheme(&o.scheme), rect, rect.min + vec2(12.0, 10.0), cell, &font, &o.rtl_font, false);
 }
 
 /// Everything that can be scrolled to.

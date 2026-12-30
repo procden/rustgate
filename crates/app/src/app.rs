@@ -1062,7 +1062,7 @@ fn tab_button(ui: &mut Ui, t: &Tab, on: bool, seen: bool, away: bool) -> (egui::
     let name = t.c.display_name();
     let v = ui.visuals().clone();
     let color = if on { v.strong_text_color() } else if t.is_open() { v.text_color() } else { v.weak_text_color() };
-    let text = egui::WidgetText::from(RichText::new(name).color(color)).into_galley(ui, Some(egui::TextWrapMode::Truncate), 170.0, egui::TextStyle::Button);
+    let text = theme::name(name, 14.0, Some(color)).into_galley(ui, Some(egui::TextWrapMode::Truncate), 170.0, egui::TextStyle::Button);
     let width = text.size().x + if away { 60.0 } else { 74.0 };
     let (rect, r) = ui.allocate_exact_size(egui::vec2(width, 34.0), egui::Sense::click_and_drag());
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, name));

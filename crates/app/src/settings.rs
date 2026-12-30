@@ -158,7 +158,7 @@ impl SettingsPage {
                 font_choice(ui, "font", &mut t.font, "Built-in (Hack)", false);
                 ui.end_row();
                 ui.label("Persian and Arabic font");
-                font_choice(ui, "rtl font", &mut t.rtl_font, "Automatic", true);
+                font_choice(ui, "rtl font", &mut t.rtl_font, "Built-in (Vazir Code)", true);
                 ui.end_row();
                 ui.label("Font size");
                 ui.add(egui::Slider::new(&mut self.s.terminal_font_size, 8..=32));
@@ -166,6 +166,7 @@ impl SettingsPage {
             });
             sample(ui, t, self.s.terminal_font_size as f32);
             ui.checkbox(&mut t.rtl, "Show Persian, Arabic and Hebrew from right to left").on_hover_text("Turn this off if a program on the server already reverses the text itself");
+            ui.add_enabled(t.rtl, egui::Checkbox::new(&mut t.rtl_align, "Start these lines at the right edge")).on_hover_text("Paragraphs of several rows always do");
             ui.weak("A connection can have its own font, size and text encoding. Change them under Display, above the session.");
             ui.add_space(4.0);
             ui.horizontal(|ui| { ui.set_min_height(36.0); ui.label("Cursor"); theme::segmented(ui, &mut t.cursor, &[(Cursor::Block, "Block".into()), (Cursor::Bar, "Bar".into()), (Cursor::Underline, "Underline".into())]); });
@@ -189,6 +190,7 @@ impl SettingsPage {
             });
         });
         theme::section(ui, "Behaviour", "", |ui| {
+            ui.checkbox(&mut t.mouse, "Let programs such as tmux and htop use the mouse").on_hover_text("While they do, hold Shift to select text. Turn this off to always select");
             ui.checkbox(&mut t.copy_on_select, "Copy text as soon as it is selected");
             ui.checkbox(&mut t.right_click_paste, "Right-click pastes, instead of opening a menu");
             ui.checkbox(&mut t.warn_multiline_paste, "Ask before pasting several lines");

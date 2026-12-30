@@ -123,6 +123,12 @@ pub fn add_fonts(ctx: &egui::Context) {
             if file == "segoeui.ttf" && *family == egui::FontFamily::Proportional { list.insert(0, file.into()) } else { list.push(file.into()) }
         }
     }
+    // Windows has these letters in its own font. Elsewhere it depends on what is installed.
+    #[cfg(not(windows))]
+    {
+        fonts.font_data.insert("Vazirmatn".into(), std::sync::Arc::new(egui::FontData::from_static(include_bytes!("../res/fonts/Vazirmatn-UI-NL-Regular.ttf"))));
+        for list in fonts.families.values_mut() { list.push("Vazirmatn".into()) }
+    }
     crate::fonts::set_base(ctx, fonts);
 }
 
@@ -265,7 +271,7 @@ impl Row<'_> {
         }
         let mut right = rect.right() - 8.0;
         if let Some(c) = self.marker { p.circle_filled(egui::pos2(right - 4.0, rect.center().y), 4.0, c); right -= 14.0 }
-        let galley = |text: &str, size: f32, color, width: f32| egui::WidgetText::from(RichText::new(text).size(size).color(color)).into_galley(ui, Some(egui::TextWrapMode::Truncate), width.max(10.0), FontId::proportional(size));
+        let galley = |text: &str, size: f32, color, width: f32| name(text, size, Some(color)).into_galley(ui, Some(egui::TextWrapMode::Truncate), width.max(10.0), FontId::proportional(size));
         let name = galley(self.text, 14.0, v.text_color(), right - x);
         let (nw, nh) = (name.size().x, name.size().y);
         p.galley(egui::pos2(x, rect.center().y - nh / 2.0), name, v.text_color());
@@ -277,6 +283,16 @@ impl Row<'_> {
         }
         r
     }
+}
+
+/// A name in the right order, also if it is Persian, Arabic or Hebrew. Without a colour it takes that of its place.
+pub fn name(text: &str, size: f32, color: Option<Color32>) -> egui::WidgetText {
+    let color = color.unwrap_or(Color32::PLACEHOLDER);
+    let Some(parts) = crate::bidi::parts(text) else { return RichText::new(text).size(size).color(color).into() };
+    let mut job = egui::text::LayoutJob::default();
+    // Each part is shaped on its own.
+    for p in parts { job.append(&p, 0.0, egui::TextFormat::simple(FontId::proportional(size), color)) }
+    job.into()
 }
 
 pub fn count(n: usize, one: &str, many: &str) -> String { format!("{n} {}", if n == 1 { one } else { many }) }

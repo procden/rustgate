@@ -441,7 +441,7 @@ fn row(ui: &mut Ui, t: &Transfer) -> bool {
                 s if s.over() => {}
                 _ => if theme::icon_button(ui, icon::X, "Cancel").clicked() { cancel() },
             }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(RichText::new(&t.label).strong()).truncate()));
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(theme::name(&t.label, 14.0, Some(ui.visuals().strong_text_color()))).truncate()));
         });
     });
     ui.horizontal(|ui| {

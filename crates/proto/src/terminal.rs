@@ -1,17 +1,24 @@
 //! Terminal emulation on top of `alacritty_terminal`.
 
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+use std::{sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
 
 use alacritty_terminal::{
     Term,
     event::{Event as TermEvent, EventListener},
     grid::Dimensions,
-    index::{Column, Line, Point},
+    index::{Column, Line, Point, Side},
+    selection::{Selection, SelectionType},
     term::{Config, cell::Flags},
     vte::ansi::{CursorShape, CursorStyle, Processor, StdSyncHandler},
 };
 use encoding_rs::{Decoder, Encoding, UTF_8};
 use tokio::sync::mpsc;
+
+/// What a double click takes as the end of a word, also in Persian and Arabic.
+const WORD_ENDS: &str = ",│`|:\"' ()[]{}<>\t،؛؟«»…“”‘’";
+
+/// More than this is not kept back while text is being selected.
+const HELD: usize = 4 << 20;
 
 /// Encodings of old servers to choose from, by name. Empty means UTF-8.
 pub const ENCODINGS: [(&str, &str); 11] = [
@@ -136,6 +143,9 @@ pub struct Terminal {
     decoder: Option<Decoder>,
     /// A file that gets everything shown, as plain text.
     record: Option<(std::fs::File, Plain)>,
+    /// Output that waits while text is being selected, and until when.
+    held: Vec<u8>,
+    hold: Option<Instant>,
 }
 
 fn decoder(e: &'static Encoding) -> Option<Decoder> { (e != UTF_8).then(|| e.new_decoder_without_bom_handling()) }
@@ -167,11 +177,75 @@ fn record(to: &mut Option<(std::fs::File, Plain)>, bytes: &[u8]) {
 
 impl Terminal {
     pub fn new(size: Size, encoding: &'static Encoding, replies: mpsc::UnboundedSender<Input>) -> Self {
-        let config = Config { scrolling_history: 10_000, ..Config::default() };
-        Self { term: Term::new(config, &size, Replies(replies)), changes: 0, parser: Processor::new(), decoder: decoder(encoding), record: None }
+        let config = Config { scrolling_history: 10_000, semantic_escape_chars: WORD_ENDS.into(), ..Config::default() };
+        Self { term: Term::new(config, &size, Replies(replies)), changes: 0, parser: Processor::new(), decoder: decoder(encoding), record: None, held: vec![], hold: None }
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
+        if self.hold.is_some_and(|t| t > Instant::now()) && self.held.len() + bytes.len() <= HELD { self.held.extend_from_slice(bytes); return }
+        self.release();
+        let kept = self.selected();
+        self.show(bytes);
+        self.keep(kept);
+    }
+
+    /// Keeps the text on screen still for a moment, so that it can be selected. Has to be asked for again and again.
+    pub fn hold(&mut self) { self.hold = Some(Instant::now() + Duration::from_millis(700)) }
+
+    /// Shows what came in the meantime.
+    pub fn release(&mut self) {
+        self.hold = None;
+        if self.held.is_empty() { return }
+        let held = std::mem::take(&mut self.held);
+        let kept = self.selected();
+        self.show(&held);
+        self.keep(kept);
+    }
+
+    /// The selection and its text, unless it is long.
+    fn selected(&self) -> Option<(Selection, String)> {
+        let s = self.term.selection.as_ref()?;
+        let r = s.to_range(&self.term)?;
+        (r.end.line.0 - r.start.line.0 < 500).then(|| Some((s.clone(), self.term.selection_to_string()?)))?
+    }
+
+    /// Programs that draw their screen again and again end a selection with it, even if the text is the same as before.
+    fn keep(&mut self, before: Option<(Selection, String)>) {
+        let Some((s, text)) = before else { return };
+        if self.term.selection.is_some() || text.is_empty() { return }
+        self.term.selection = Some(s);
+        let inside = self.term.selection.as_ref().and_then(|s| s.to_range(&self.term)).is_some_and(|r| r.start.line >= self.term.topmost_line() && r.end.line <= self.term.bottommost_line() && r.end.column <= self.term.last_column());
+        if !inside || self.term.selection_to_string().as_ref() != Some(&text) { self.term.selection = None }
+    }
+
+    /// Selects the address of a page at a place, if there is one.
+    pub fn select_address(&mut self, at: Point) -> bool {
+        let grid = self.term.grid();
+        let wrapped = |row: i32| grid[Line(row)][Column(grid.columns() - 1)].flags.contains(Flags::WRAPLINE);
+        let (mut top, mut bottom) = (at.line.0, at.line.0);
+        while top > -(grid.history_size() as i32) && at.line.0 - top < 100 && wrapped(top - 1) { top -= 1 }
+        while bottom + 1 < grid.screen_lines() as i32 && bottom - at.line.0 < 100 && wrapped(bottom) { bottom += 1 }
+        let line: Vec<(char, Point)> = (top..=bottom).flat_map(|r| self.row(r)).collect();
+        let Some(i) = line.iter().position(|c| c.1 == at) else { return false };
+        let stop = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | '«' | '»' | '│' | '|');
+        let start = line[..i].iter().rposition(|c| stop(c.0)).map_or(0, |n| n + 1);
+        let end = line[i..].iter().position(|c| stop(c.0)).map_or(line.len(), |n| i + n);
+        let word: String = line[start..end].iter().map(|c| c.0).collect();
+        // The address itself, without a bracket before it and the end of a sentence.
+        let Some(scheme) = word.find("://") else { return false };
+        let skip = word[..scheme].chars().rev().take_while(|c| c.is_ascii_alphanumeric()).count();
+        let start = start + word[..scheme].chars().count() - skip;
+        let mut end = start + line[start..end].iter().rposition(|c| !matches!(c.0, '.' | ',' | ';' | ':' | '!' | '?' | '،' | '؛' | '؟')).map_or(0, |n| n + 1);
+        let count = |c| line[start..end].iter().filter(|x| x.0 == c).count();
+        if line[end.saturating_sub(1)].0 == ')' && count(')') > count('(') { end -= 1 }
+        if skip == 0 || !(start..end).contains(&i) { return false }
+        let mut s = Selection::new(SelectionType::Simple, line[start].1, Side::Left);
+        s.update(line[end - 1].1, Side::Right);
+        self.term.selection = Some(s);
+        true
+    }
+
+    fn show(&mut self, bytes: &[u8]) {
         match &mut self.decoder {
             None => { record(&mut self.record, bytes); self.parser.advance(&mut self.term, bytes) }
             Some(d) => {
@@ -197,7 +271,7 @@ impl Terminal {
 
     /// Changes how many lines are kept above the screen, and the shape of the cursor.
     pub fn configure(&mut self, scrollback: usize, shape: CursorShape) {
-        self.term.set_options(Config { scrolling_history: scrollback, default_cursor_style: CursorStyle { shape, blinking: false }, ..Config::default() });
+        self.term.set_options(Config { scrolling_history: scrollback, default_cursor_style: CursorStyle { shape, blinking: false }, semantic_escape_chars: WORD_ENDS.into(), ..Config::default() });
     }
 
     /// Everything that can be scrolled to. Lines that were wrapped are joined again, and each
@@ -208,14 +282,19 @@ impl Terminal {
         for row in -(grid.history_size() as i32)..grid.screen_lines() as i32 {
             let cells = &grid[Line(row)];
             let wrapped = cells[Column(grid.columns() - 1)].flags.contains(Flags::WRAPLINE);
-            line.extend((0..grid.columns()).map(|c| (&cells[Column(c)], Point::new(Line(row), Column(c))))
-                .filter(|(c, _)| !c.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)).map(|(c, p)| (c.c, p)));
+            line.extend(self.row(row));
             if !wrapped {
                 while line.last().is_some_and(|(c, _)| *c == ' ') { line.pop(); }
                 out.push(std::mem::take(&mut line));
             }
         }
         out
+    }
+
+    fn row(&self, row: i32) -> impl Iterator<Item = (char, Point)> {
+        let grid = self.term.grid();
+        (0..grid.columns()).map(move |c| (&grid[Line(row)][Column(c)], Point::new(Line(row), Column(c))))
+            .filter(|(c, _)| !c.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)).map(|(c, p)| (c.c, p))
     }
 
     /// Visible text, one line per row, with trailing blanks removed.
@@ -251,6 +330,45 @@ mod tests {
         let (s, mut rx) = Shell::new(Size { cols: 20, rows: 2 }, "");
         s.send("سی");
         assert!(matches!(rx.try_recv(), Ok(Input::Data(d)) if d == "سی".as_bytes()));
+    }
+
+    #[test]
+    fn selections_stay_while_programs_draw() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut t = Terminal::new(Size { cols: 40, rows: 4 }, UTF_8, tx);
+        let select = |t: &mut Terminal, line, from, to| {
+            let mut s = Selection::new(SelectionType::Simple, Point::new(Line(line), Column(from)), Side::Left);
+            s.update(Point::new(Line(line), Column(to)), Side::Right);
+            t.term.selection = Some(s);
+        };
+        t.feed("one two\r\nسلام دنیا".as_bytes());
+        select(&mut t, 0, 4, 6);
+        // The same text again, as programs with a full screen do it.
+        t.feed("\x1b[H\x1b[2Kone two\r\n\x1b[2Kother".as_bytes());
+        assert_eq!(t.term.selection_to_string().as_deref(), Some("two"));
+        t.feed(b"\x1b[H\x1b[2Kone six");
+        assert_eq!(t.term.selection_to_string(), None);
+        // While the button is down nothing moves; afterwards everything is there.
+        select(&mut t, 0, 0, 2);
+        t.hold();
+        t.feed(b"\x1b[H\x1b[2Knew text");
+        assert!(t.screen_text().starts_with("one six"));
+        t.release();
+        assert!(t.screen_text().starts_with("new text"));
+        assert_eq!(t.term.selection_to_string(), None);
+    }
+
+    #[test]
+    fn addresses_are_selected_as_a_whole() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut t = Terminal::new(Size { cols: 20, rows: 4 }, UTF_8, tx);
+        t.feed(b"see (https://a.example/x_(1)?q=2), or b:c");
+        let at = |i: usize| Point::new(Line(i as i32 / 20), Column(i % 20));
+        for i in [5, 12, 30] { assert!(t.select_address(at(i))); assert_eq!(t.term.selection_to_string().as_deref(), Some("https://a.example/x_(1)?q=2")) }
+        assert!(!t.select_address(at(1)) && !t.select_address(at(39)));
+        t.feed("\x1b[2J\x1b[Hنشانی: (http://b.example/راه)، بعد".as_bytes());
+        assert!(t.select_address(at(12)));
+        assert_eq!(t.term.selection_to_string().as_deref(), Some("http://b.example/راه"));
     }
 
     #[test]

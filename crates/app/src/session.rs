@@ -437,7 +437,7 @@ impl Tab {
         let (wide, narrow) = (ui.available_width() > 780.0, ui.available_width() < 560.0);
         let color = self.color(ui);
         theme::dot(ui, color);
-        if place.detached || place.full || place.split { ui.add(egui::Label::new(RichText::new(self.c.display_name()).strong()).truncate()); }
+        if place.detached || place.full || place.split { ui.add(egui::Label::new(theme::name(self.c.display_name(), 14.0, Some(ui.visuals().strong_text_color()))).truncate()); }
         else { ui.label(match &self.state { State::Connecting(s) => s.as_str(), State::Connected => "Connected", State::Closed(_) if self.untrusted.is_some() => "Waiting for your approval", State::Closed(_) => "Disconnected" }); }
         if wide { ui.weak(self.c.address()); }
         if self.terminal().is_some_and(|(s, _)| s.terminal.lock().expect("lock").is_recording()) { theme::chip(ui, "Recording", theme::danger(ui)) }
