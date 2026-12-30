@@ -47,8 +47,15 @@ impl RdpSession {
         let input = client.input_sender();
         let mut client = client;
         let link = copied::Link::new(input.clone());
+        // The library registers a window class on first use, which fails if two threads do so at once.
+        #[cfg(windows)]
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        #[cfg(windows)]
+        let registering = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(windows)]
         let clipboard = if c.rdp.clipboard { Some(UiThread(ironrdp_cliprdr_native::WinClipboard::with_file_transfer(link.clone(), c.rdp.clipboard_files)?)) } else { None };
+        #[cfg(windows)]
+        drop(registering);
         #[cfg(windows)]
         let system = clipboard.as_ref().map(|c| c.0.backend_factory());
         #[cfg(not(windows))]
