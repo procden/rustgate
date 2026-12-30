@@ -19,7 +19,7 @@ fiat-crypto = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
 hmac = "0.12"
-ironrdp-client = { version = "0.3", default-features = false, features = ["rustls", "gateway", "clipboard", "rdpdr"] }
+ironrdp-client = { version = "0.3", default-features = false, features = ["rustls", "gateway", "clipboard", "rdpdr", "sound"] }
 ironrdp-cliprdr = "0.10"
 ironrdp-core = "0.3"
 ironrdp-input = "0.10"
@@ -42,9 +42,13 @@ vnc-rs = "0.6"
 zeroize = "1.9"
 
 [target.'cfg(windows)'.dependencies]
-ironrdp-client = { version = "0.3", default-features = false, features = ["sound"] }
 ironrdp-cliprdr-native = "0.10"
 windows = { version = "0.101", features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_LibraryLoader"] }
+
+[target.'cfg(not(windows))'.dependencies]
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+ironrdp-rdpdr = "0.10"
+ironrdp-svc = "0.11"
 
 [dev-dependencies]
 async-trait = "0.1"

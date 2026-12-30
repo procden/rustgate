@@ -320,8 +320,7 @@ impl Tab {
     fn keys(&mut self, ui: &Ui, place: &Place) {
         let hit = |s| ui.input_mut(|i| i.consume_shortcut(&s));
         let mut full = hit(FULL_SCREEN);
-        #[cfg(windows)]
-        { full |= crate::winkeys::full_screen() }
+        full |= crate::winkeys::full_screen();
         if !self.c.protocol.is_screen() {
             full |= hit(egui::KeyboardShortcut::new(Modifiers::NONE, Key::F11));
             if hit(egui::KeyboardShortcut::new(Modifiers::CTRL | Modifiers::SHIFT, Key::F)) && let Some((_, v)) = self.terminal() { v.search() }

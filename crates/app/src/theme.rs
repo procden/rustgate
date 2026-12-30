@@ -110,19 +110,13 @@ pub fn apply(ctx: &egui::Context) {
     });
 }
 
-/// Windows' own interface font comes first there. Elsewhere, and for symbols, fonts are only added as fallbacks.
+/// Windows' own interface font comes first there. What is missing in a font comes from others of the system.
 pub fn add_fonts(ctx: &egui::Context) {
-    #[cfg(windows)]
-    let (dir, files) = (
-        std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts"),
-        ["segoeui.ttf", "seguisym.ttf"],
-    );
-    #[cfg(not(windows))]
-    let (dir, files) = (std::path::PathBuf::from("/usr/share/fonts/truetype/freefont"), ["FreeMono.ttf", "FreeSans.ttf"]);
-
     let mut fonts = egui::FontDefinitions::default();
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-    for file in files {
+    #[cfg(windows)]
+    for file in ["segoeui.ttf", "seguisym.ttf"] {
+        let dir = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
         let Ok(bytes) = std::fs::read(dir.join(file)) else { continue };
         fonts.font_data.insert(file.into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
         for (family, list) in &mut fonts.families {

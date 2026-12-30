@@ -60,6 +60,8 @@ pub struct Explorer {
     listing: Option<Receiver<(String, Result<Vec<Entry>, String>)>>,
     completing: Option<Receiver<(String, Result<Vec<Entry>, String>)>>,
     dialog: Option<Dialog>,
+    /// An open file dialog: where to put these files, or what to upload.
+    asked: Option<(files::Dialog, Option<Vec<String>>)>,
     edit: Option<Editor>,
     finished: HashSet<u64>,
     jobs_open: bool,
@@ -186,7 +188,7 @@ impl Explorer {
         let start = c.files.remote_dir.trim().to_owned();
         let (mut waiting, mut remote) = (HashMap::new(), Pane::new(false, String::new()));
         if start.is_empty() { waiting.insert(s.send(Command::Home), Wait::Home); } else { remote.path.clone_from(&start); waiting.insert(s.send(Command::List(start.clone())), Wait::List(start)); waiting.insert(s.send(Command::Home), Wait::KnowHome); }
-        let mut me = Self { s, remote, local: None, waiting, listing: None, completing: None, dialog: None, edit: None, finished: HashSet::new(), jobs_open: true, all: false, settings, said: vec![] };
+        let mut me = Self { s, remote, local: None, waiting, listing: None, completing: None, dialog: None, asked: None, edit: None, finished: HashSet::new(), jobs_open: true, all: false, settings, said: vec![] };
         if both {
             let dir = if !c.files.local_dir.is_empty() { c.files.local_dir.clone() } else if !me.settings.local_dir.is_empty() { me.settings.local_dir.clone() } else { files::home().display().to_string() };
             me.local = Some(Pane::new(true, dir));
@@ -334,8 +336,8 @@ impl Explorer {
             Do::Home => if local { self.go(ctx, true, files::home().display().to_string()) } else { p.busy = true; self.send(Command::Home, Wait::Home) },
             Do::Copy => { let names = p.selected.iter().cloned().collect(); self.copy(local, names, None) }
             Do::Take(names) => self.copy(!local, names, None),
-            Do::SaveTo => { let names = p.selected.iter().cloned().collect(); if let Some(dir) = pick_folder() { self.copy(false, names, Some(dir)) } }
-            Do::Choose => { let list = pick_files(); self.upload(&list) }
+            Do::SaveTo => { let names = p.selected.iter().cloned().collect(); self.asked = Some((files::Dialog::open(ctx, files::Ask::Folder), Some(names))) }
+            Do::Choose => self.asked = Some((files::Dialog::open(ctx, files::Ask::Files(&[])), None)),
             Do::Edit(n) => { let path = p.full(&n); self.send(Command::Read(path.clone()), Wait::Load(path)) }
             Do::NewFolder => self.dialog = Some(Dialog::NewFolder(local, String::new())),
             Do::Rename(n) => self.dialog = Some(Dialog::Rename(p.full(&n), n.rsplit('/').next().unwrap_or(&n).to_owned())),
@@ -367,6 +369,9 @@ impl Explorer {
         }
         egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(8)).show(ui, |ui| ui.push_id("there", |ui| pane(ui, &mut self.remote, server, icon::HARD_DRIVES, hidden, both, &mut out)));
         for (local, d) in out { self.act(&ctx, local, d) }
+        if let Some(found) = self.asked.as_ref().and_then(|(d, _)| d.done()) && let Some((_, names)) = self.asked.take() {
+            match names { None => self.upload(&found), Some(names) => if let Some(dir) = found.into_iter().next() { self.copy(false, names, Some(dir)) } }
+        }
         self.dialogs(&ctx);
         self.editor(&ctx);
         if let Some(j) = jobs.iter().find(|j| matches!(j.state, JobState::Conflict(_))) { self.conflict(&ctx, j) }
@@ -514,20 +519,6 @@ impl Explorer {
     }
 }
 
-pub fn pick_folder() -> Option<PathBuf> {
-    #[cfg(windows)]
-    return rfd::FileDialog::new().pick_folder();
-    #[cfg(not(windows))]
-    None
-}
-
-fn pick_files() -> Vec<PathBuf> {
-    #[cfg(windows)]
-    return rfd::FileDialog::new().pick_files().unwrap_or_default();
-    #[cfg(not(windows))]
-    vec![]
-}
-
 /// What a button of a transfer asks for.
 pub enum JobDo { Cancel, Pause, Continue }
 
@@ -638,7 +629,7 @@ fn pane(ui: &mut Ui, p: &mut Pane, title: &str, picture: &str, hidden: bool, bot
             let r = if n > 0 { ui.add(theme::primary(format!("{g}  {t}"))) } else { ui.button(format!("{g}  {t}")) };
             if r.on_disabled_hover_text("Choose files first").clicked() { act(Do::Copy) }
         });
-        if !local && !both && files::SUPPORTED && ui.button(format!("{}  Upload…", icon::UPLOAD_SIMPLE)).clicked() { act(Do::Choose) }
+        if !local && !both && files::supported() && ui.button(format!("{}  Upload…", icon::UPLOAD_SIMPLE)).clicked() { act(Do::Choose) }
         if n > 0 { ui.weak(format!("{n} selected{}", if size > 0 { format!(", {}", theme::bytes(size)) } else { String::new() })); } else { ui.weak(theme::count(p.entries.len(), "item", "items")); }
         if !local && n > 0 { ui.with_layout(Layout::right_to_left(Align::Center), |ui| if theme::icon_button(ui, icon::TRASH, "Delete (Del)").clicked() { act(Do::Delete) }); }
     }));
@@ -725,7 +716,7 @@ fn pane(ui: &mut Ui, p: &mut Pane, title: &str, picture: &str, hidden: bool, bot
                 if one && e.kind != Kind::File && item(ui, icon::FOLDER_OPEN, "Open") { act(Do::Go(p.full(&e.name))) }
                 if local { if item(ui, icon::UPLOAD_SIMPLE, "Upload") { act(Do::Copy) } } else {
                     if item(ui, icon::DOWNLOAD_SIMPLE, "Download") { act(Do::Copy) }
-                    if files::SUPPORTED && item(ui, icon::DOWNLOAD_SIMPLE, "Download to…") { act(Do::SaveTo) }
+                    if files::supported() && item(ui, icon::DOWNLOAD_SIMPLE, "Download to…") { act(Do::SaveTo) }
                     if one && e.kind == Kind::File && e.size <= MAX_EDIT && item(ui, icon::NOTE_PENCIL, "Edit") { act(Do::Edit(e.name.clone())) }
                     ui.separator();
                     if one && item(ui, icon::PENCIL_SIMPLE, "Rename") { act(Do::Rename(e.name.clone())) }

@@ -93,7 +93,7 @@ impl ScreenView {
         if response.contains_pointer() && ui.input(|i| i.pointer.any_pressed()) || theme::is_front(ui.ctx()) && ui.memory(|m| m.focused().is_none()) {
             response.request_focus();
         }
-        let focused = response.has_focus() && ui.input(|i| i.focused);
+        let focused = ui.memory(|m| m.has_focus(response.id)) && (ui.input(|i| i.focused) || crate::winkeys::holds(ui.ctx().viewport_id()));
         if focused {
             theme::set_typing(ui.ctx());
             ui.memory_mut(|m| m.set_focus_lock_filter(response.id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
@@ -116,10 +116,7 @@ impl ScreenView {
             self.follow_size(ui, s);
         }
         let Some(shown) = self.show(ui, &s.screen, o) else { return };
-        #[cfg(windows)]
         let hooked = shown.focused && crate::winkeys::capture(ui.ctx());
-        #[cfg(not(windows))]
-        let hooked = false;
         if !shown.focused {
             if self.focused {
                 s.release_all();
@@ -131,7 +128,6 @@ impl ScreenView {
         let fresh = !std::mem::replace(&mut self.focused, true);
         let key = |code, down| if down { Op::KeyPressed(Scancode::from_u16(code)) } else { Op::KeyReleased(Scancode::from_u16(code)) };
         let mut ops = Vec::new();
-        #[cfg(windows)]
         ops.extend(crate::winkeys::take().into_iter().map(|(c, d)| key(c, d)));
         for e in ui.input(|i| i.events.clone()) {
             if fresh && theme::brings_focus(&e) { continue }

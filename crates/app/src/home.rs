@@ -130,7 +130,7 @@ fn details(ui: &mut Ui, db: &Database, c: &Connection, open: bool, checks: &Chec
         if theme::toggle(ui, c.favorite, icon::STAR, "", "Favorite").clicked() { *action = Some(Action::Favorite(id())) }
         ui.menu_button(icon::DOTS_THREE, |ui| {
             ui.set_width(220.0);
-            if c.protocol == Protocol::Rdp && item(ui, icon::ARROW_SQUARE_OUT, "Open in Microsoft client") { *action = Some(Action::Mstsc(id())) }
+            if cfg!(windows) && c.protocol == Protocol::Rdp && item(ui, icon::ARROW_SQUARE_OUT, "Open in Microsoft client") { *action = Some(Action::Mstsc(id())) }
             if c.protocol == Protocol::Mikrotik && item(ui, icon::ARROW_SQUARE_OUT, "Open in WinBox") { *action = Some(Action::Winbox(id())) }
             if item(ui, icon::COPY_SIMPLE, "Copy as a new connection") { *action = Some(Action::Duplicate(id())) }
             if item(ui, icon::FOLDER_SIMPLE_PLUS, "Move to folder…") { *action = Some(Action::AskMove(vec![id()])) }

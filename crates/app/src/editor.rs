@@ -279,7 +279,7 @@ impl Editor {
                     });
                     if let Some(p) = files::open(ui, &[]).into_iter().next() { c.ssh.key_path = p.display().to_string() }
                 }
-                ui.checkbox(&mut c.ssh.agent, "Use keys from Pageant or the Windows SSH agent");
+                ui.checkbox(&mut c.ssh.agent, if cfg!(windows) { "Use keys from Pageant or the Windows SSH agent" } else { "Use keys from the SSH agent" });
                 if c.protocol == Protocol::Ssh {
                     ui.add_space(6.0);
                     grid(ui, "command", |ui| { text(ui, "First command", &mut c.ssh.command, "Optional, for example: cd /var/www"); });
@@ -413,7 +413,7 @@ fn shared(ui: &mut Ui, list: &mut Vec<SharedFolder>) {
     for (i, f) in list.iter_mut().enumerate() {
         ui.push_id(i, |ui| ui.horizontal(|ui| {
             ui.label(RichText::new(if f.path.trim_end_matches('\\').len() <= 2 { icon::HARD_DRIVE } else { icon::FOLDER }).color(theme::ACCENT));
-            let r = ui.add(TextEdit::singleline(&mut f.path).hint_text("For example D:\\ or C:\\Work").desired_width(210.0));
+            let r = ui.add(TextEdit::singleline(&mut f.path).hint_text(if cfg!(windows) { "For example D:\\ or C:\\Work" } else { "For example /home/me/Work" }).desired_width(210.0));
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Folder to share"));
             let shown = f.shown();
             let r = ui.add(TextEdit::singleline(&mut f.name).hint_text(shown).desired_width(110.0)).on_hover_text("Name on the server");
@@ -429,8 +429,10 @@ fn shared(ui: &mut Ui, list: &mut Vec<SharedFolder>) {
             ui.menu_button(format!("{}  Drive", icon::PLUS), |ui| {
                 for d in ('A'..='Z').map(|c| format!("{c}:\\")).filter(|d| std::path::Path::new(d).is_dir()) { if ui.button(&d).clicked() { add(d) } }
             });
-            if ui.button(format!("{}  Folder…", icon::PLUS)).clicked() && let Some(p) = crate::explorer::pick_folder() { add(p.display().to_string()) }
-        } else if ui.button(format!("{}  Folder", icon::PLUS)).clicked() { add(String::new()) }
+        }
+        let clicked = ui.button(format!("{}  Folder…", icon::PLUS)).clicked();
+        if !crate::files::supported() { if clicked { add(String::new()) } }
+        else if let Some(p) = crate::files::folder_by(ui, clicked) { add(p.display().to_string()) }
     });
 }
 

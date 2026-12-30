@@ -28,8 +28,6 @@ mod theme;
 mod toast;
 mod tools;
 mod window;
-#[cfg(any(windows, test))]
-#[cfg_attr(not(windows), allow(dead_code))]
 mod winkeys;
 
 use std::path::PathBuf;
@@ -40,7 +38,9 @@ fn vault_path() -> PathBuf {
     if let Some(dir) = std::env::var_os("RUSTGATE_DATA") {
         return PathBuf::from(dir).join(FILE);
     }
-    let portable = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join(FILE)));
+    // An AppImage runs from a place of its own and tells where its file is.
+    let program = std::env::var_os("APPIMAGE").filter(|_| cfg!(target_os = "linux")).map(PathBuf::from).or_else(|| std::env::current_exe().ok());
+    let portable = program.and_then(|p| Some(p.parent()?.join(FILE)));
     if let Some(p) = portable.filter(|p| p.exists()) {
         return p;
     }
@@ -62,10 +62,11 @@ fn main() -> eframe::Result {
     // SAFETY: no other thread exists yet.
     unsafe { std::env::remove_var("SSLKEYLOGFILE") };
 
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("RustGate").with_inner_size([1280.0, 800.0]).with_min_inner_size([760.0, 480.0]).with_icon(app_icon()),
-        ..Default::default()
-    };
+    let window = egui::ViewportBuilder::default().with_title("RustGate").with_inner_size([1280.0, 800.0]).with_min_inner_size([760.0, 480.0]).with_icon(app_icon());
+    // Ties the window to its entry in the menu of the desktop.
+    #[cfg(not(windows))]
+    let window = window.with_app_id("rustgate");
+    let options = eframe::NativeOptions { viewport: window, ..Default::default() };
     eframe::run_native("RustGate", options, Box::new(|cc| {
         theme::apply(&cc.egui_ctx);
         theme::add_fonts(&cc.egui_ctx);

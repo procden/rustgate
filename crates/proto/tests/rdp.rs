@@ -109,11 +109,18 @@ impl RdpdrServerBackend for Side {
     fn on_device_announce(&mut self, devices: &[DeviceAnnounceHeader]) -> Vec<(u32, bool)> {
         self.0.drive.lock().unwrap().push(format!("{devices:?}"));
         self.0.send(ServerEvent::Rdpdr(RdpdrServerMessage::Create { device_id: 1, path: "\\in\\hello.txt".into(), desired_access: DesiredAccess::FILE_READ_DATA_OR_FILE_LIST_DIRECTORY, create_disposition: CreateDisposition::FILE_OPEN, create_options: CreateOptions::FILE_NON_DIRECTORY_FILE }));
-        vec![(1, true)]
+        // Writing: refused in the first folder, which is read-only, and allowed in the second.
+        for id in 1..=devices.len() as u32 {
+            self.0.send(ServerEvent::Rdpdr(RdpdrServerMessage::Create { device_id: id, path: "\\new.txt".into(), desired_access: DesiredAccess::GENERIC_WRITE, create_disposition: CreateDisposition::FILE_OVERWRITE_IF, create_options: CreateOptions::FILE_NON_DIRECTORY_FILE }));
+        }
+        (1..=devices.len() as u32).map(|id| (id, true)).collect()
     }
     fn on_device_remove(&mut self, _: &[u32]) {}
     fn on_client_name(&mut self, _: &str) {}
     fn on_create_complete(&mut self, r: &DeviceCreateResponse) -> PduResult<()> {
+        let reply = &r.device_io_reply;
+        self.0.drive.lock().unwrap().push(format!("open {}: {}", reply.device_id, reply.io_status == NtStatus::SUCCESS));
+        if reply.io_status != NtStatus::SUCCESS || reply.device_id != 1 { return Ok(()) }
         self.0.send(ServerEvent::Rdpdr(RdpdrServerMessage::Read { device_id: 1, file_id: r.file_id, length: 100, offset: 0 }));
         Ok(())
     }
@@ -301,15 +308,16 @@ fn the_resolution_can_be_chosen_and_changed() {
 }
 
 #[test]
-fn a_shared_folder_can_be_read_by_the_server() {
+fn shared_folders_can_be_read_and_written_only_where_allowed() {
     let shared = Shared::default();
     let local = tempfile::tempdir().unwrap();
     std::fs::create_dir(local.path().join("in")).unwrap();
     std::fs::write(local.path().join("in/hello.txt"), "from here").unwrap();
     let rt = runtime();
     let mut c = connection(Protocol::Rdp, server(Arc::default(), shared.clone()));
-    let folder = |p: &std::path::Path| SharedFolder { path: p.display().to_string(), name: "My: files".into(), read_only: true };
-    c.rdp.folders = vec![folder(&local.path().join("gone")), folder(local.path())];
+    let folder = |p: &std::path::Path, read_only| SharedFolder { path: p.display().to_string(), name: "My: files".into(), read_only };
+    let second = tempfile::tempdir().unwrap();
+    c.rdp.folders = vec![folder(&local.path().join("gone"), true), folder(local.path(), true), folder(second.path(), false)];
     let (events, rx) = Events::new(|| {});
     let _s = RdpSession::open(rt.handle(), &c, Default::default(), (640, 480), events).unwrap();
     assert!(matches!(next(&rx), Event::Notice(m) if m.contains("gone is not shared")));
@@ -318,4 +326,8 @@ fn a_shared_folder_can_be_read_by_the_server() {
     let _s = RdpSession::open(rt.handle(), &c, trust, (640, 480), events).unwrap();
     wait("the file", || shared.drive.lock().unwrap().iter().any(|l| l == "from here"));
     assert!(shared.drive.lock().unwrap().iter().any(|l| l.contains("Filesystem")));
+    let answers = || shared.drive.lock().unwrap().iter().filter(|l| l.starts_with("open")).cloned().collect::<std::collections::BTreeSet<_>>();
+    wait("all answers", || answers().len() == 3);
+    assert_eq!(answers().into_iter().collect::<Vec<_>>(), ["open 1: false", "open 1: true", "open 2: true"]);
+    assert!(!local.path().join("new.txt").exists() && second.path().join("new.txt").exists());
 }

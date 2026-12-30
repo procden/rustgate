@@ -123,7 +123,7 @@ impl SettingsPage {
     fn general(&mut self, ui: &mut Ui) {
         theme::section(ui, "Appearance", "", |ui| egui::Grid::new("appearance").num_columns(2).min_col_width(180.0).spacing([12.0, 10.0]).show(ui, |ui| {
             ui.label("Theme");
-            theme::segmented(ui, &mut self.s.theme, &[(Theme::System, "Same as Windows".into()), (Theme::Light, "Light".into()), (Theme::Dark, "Dark".into())]);
+            theme::segmented(ui, &mut self.s.theme, &[(Theme::System, if cfg!(windows) { "Same as Windows" } else { "Same as the system" }.into()), (Theme::Light, "Light".into()), (Theme::Dark, "Dark".into())]);
             ui.end_row();
             ui.label("Interface size");
             theme::segmented(ui, &mut self.s.zoom, &[80, 90, 100, 110, 125, 150].map(|z| (z, format!("{z}%"))));
@@ -284,9 +284,9 @@ impl SettingsPage {
     fn mikrotik(&mut self, ui: &mut Ui) {
         theme::section(ui, "WinBox program", "Needed to open routers in WinBox. RustGate gives it the address, the WinBox port and the user name of the connection.", |ui| {
             ui.horizontal(|ui| {
-                let r = ui.add(TextEdit::singleline(&mut self.s.winbox_path).hint_text("C:\\Tools\\WinBox.exe").desired_width(ui.available_width() - 130.0));
+                let r = ui.add(TextEdit::singleline(&mut self.s.winbox_path).hint_text(if cfg!(windows) { "C:\\Tools\\WinBox.exe" } else { "/home/me/WinBox/WinBox" }).desired_width(ui.available_width() - 130.0));
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Location of WinBox"));
-                if let Some(p) = files::open(ui, &["exe"]).into_iter().next() { self.s.winbox_path = p.display().to_string() }
+                if let Some(p) = files::open(ui, if cfg!(windows) { &["exe"] } else { &[] }).into_iter().next() { self.s.winbox_path = p.display().to_string() }
             });
             if self.s.winbox_path.is_empty() { ui.weak("Download it from mikrotik.com, then choose the file here."); }
             else if Path::new(&self.s.winbox_path).is_file() { theme::notice(ui, theme::ok(ui), icon::CHECK_CIRCLE, "Found") }

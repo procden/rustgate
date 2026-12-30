@@ -195,10 +195,7 @@ impl App {
 
     /// Applies the settings of the vault, and hands windows what they need of them.
     fn follow_settings(&mut self, ctx: &egui::Context) {
-        #[cfg(windows)]
         let typed = crate::winkeys::typed();
-        #[cfg(not(windows))]
-        let typed = false;
         let mut shared = self.shared.lock().expect("lock");
         if typed || ctx.input(|i| !i.events.is_empty()) { shared.last_input = Instant::now() }
         let idle = shared.last_input.elapsed();
@@ -1090,10 +1087,8 @@ pub fn confirm(ctx: &egui::Context, title: &str, text: &str, yes: &str) -> Optio
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
-        #[cfg(windows)]
         crate::winkeys::begin(ViewportId::ROOT);
         self.frame(ui);
-        #[cfg(windows)]
         crate::winkeys::end(ViewportId::ROOT);
     }
 

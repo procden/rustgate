@@ -281,7 +281,7 @@ impl Sidebar {
                 act(ui, icon::ARROW_SQUARE_OUT, "Open in its own window", |id| Action::OpenIn(id, OpenIn::Window));
                 act(ui, icon::CORNERS_OUT, "Open in full screen", |id| Action::OpenIn(id, OpenIn::FullScreen));
             }
-            if c.protocol == Protocol::Rdp { act(ui, icon::ARROW_SQUARE_OUT, "Open in Microsoft client", Action::Mstsc) }
+            if cfg!(windows) && c.protocol == Protocol::Rdp { act(ui, icon::ARROW_SQUARE_OUT, "Open in Microsoft client", Action::Mstsc) }
             if c.protocol == Protocol::Mikrotik { act(ui, icon::ARROW_SQUARE_OUT, "Open in WinBox", Action::Winbox) }
             ui.separator();
             act(ui, icon::COPY, "Copy address", Action::CopyAddress);

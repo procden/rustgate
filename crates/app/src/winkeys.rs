@@ -1,14 +1,16 @@
 //! Raw scan codes for RDP. egui hides some keys (Ctrl+C becomes a copy command, left and right
 //! modifiers are merged), so while a remote desktop has focus this hook takes keyboard messages.
 //!
-//! It is installed for this program's UI thread only and never sees keys typed elsewhere.
+//! On Windows it is installed for this program's UI thread only and never sees keys typed elsewhere.
+//! On Linux `xkeys.rs` does the same with the X server.
 
 use egui::ViewportId;
 
 const ENTER: u16 = 0x1C;
 /// Ctrl+Pause, which keyboards send as Break.
 const BREAK: u16 = 0xE046;
-const PAUSE: u16 = 0x45;
+/// Windows reports Num Lock and Pause the other way round than keyboards and servers know them.
+const SWAPPED: bool = cfg!(windows);
 
 /// Who gets the keys, and those waiting for it.
 #[derive(Default)]
@@ -42,9 +44,10 @@ impl Capture {
     fn key(&mut self, code: u16, down: bool) -> bool {
         if self.owner.is_none() { return false }
         self.typed = true;
+        let code = if !SWAPPED { code } else { match code { 0xE045 => 0x45, 0x45 => BREAK, c => c } };
         if let Some(i) = [0x1D, 0xE01D, 0x38, 0xE038].iter().position(|c| *c == code) { self.held[i] = down }
         let [left_ctrl, right_ctrl, left_alt, right_alt] = self.held;
-        if matches!(code, ENTER | 0xE01C | BREAK | PAUSE) && (left_ctrl || right_ctrl) && (left_alt || right_alt) {
+        if matches!(code, ENTER | 0xE01C | BREAK) && (left_ctrl || right_ctrl) && (left_alt || right_alt) {
             self.full_screen |= down;
         } else {
             self.keys.push((code, down));
@@ -53,8 +56,11 @@ impl Capture {
     }
 }
 
-#[cfg(windows)]
-pub use hook::{begin, capture, end, full_screen, take, typed};
+pub use hook::{begin, capture, end, full_screen, holds, take, typed};
+
+#[cfg(not(windows))]
+#[path = "xkeys.rs"]
+mod hook;
 
 #[cfg(windows)]
 mod hook {
@@ -74,6 +80,9 @@ mod hook {
         static STATE: RefCell<Capture> = RefCell::default();
         static WAKE: RefCell<Option<Context>> = const { RefCell::new(None) };
     }
+
+    /// Only the window with the keyboard asks for keys, so its own word is enough.
+    pub fn holds(_: ViewportId) -> bool { false }
 
     pub fn begin(window: ViewportId) { STATE.with_borrow_mut(|s| s.begin(window)) }
     pub fn end(window: ViewportId) { STATE.with_borrow_mut(|s| s.end(window)) }
@@ -141,6 +150,16 @@ mod tests {
         c.begin(main);
         c.end(main);
         assert!(c.keys.is_empty() && !c.key(0x1F, false));
+    }
+
+    #[test]
+    fn num_lock_and_pause_are_what_servers_expect() {
+        let mut c = Capture::default();
+        c.claim(ViewportId::ROOT);
+        let (num, pause) = if SWAPPED { (0xE045, 0x45) } else { (0x45, BREAK) };
+        c.key(num, true);
+        c.key(pause, true);
+        assert_eq!(c.keys, [(0x45, true), (BREAK, true)]);
     }
 
     #[test]

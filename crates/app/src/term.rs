@@ -259,9 +259,9 @@ impl TermView {
             if item(ui, icon::MAGNIFYING_GLASS, "Find…") { self.search() }
             ui.separator();
             if item(ui, icon::BROOM, "Clear") { self.clear(s) }
-            if crate::files::SUPPORTED && item(ui, icon::FLOPPY_DISK, "Save output…") {
+            if cfg!(windows) && item(ui, icon::FLOPPY_DISK, "Save output…") {
                 let text = all_text(s);
-                if let Some(p) = crate::files::save_as("terminal.txt") && let Err(e) = std::fs::write(&p, text) { log(s, &format!("Could not save: {e}")) }
+                if let Some(p) = crate::files::target("terminal.txt", "") && let Err(e) = std::fs::write(&p, text) { log(s, &format!("Could not save: {e}")) }
             }
         });
     }

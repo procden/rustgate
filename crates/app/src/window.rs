@@ -35,15 +35,14 @@ impl Window {
         let mut b = ViewportBuilder::default().with_title(title(&tab.lock().expect("lock"))).with_inner_size(self.size).with_min_inner_size([460.0, 320.0])
             .with_icon(crate::app_icon()).with_fullscreen(self.inner.lock().expect("lock").full);
         if let Some(p) = self.at { b = b.with_position(p) }
+        #[cfg(not(windows))]
+        { b = b.with_app_id("rustgate") }
         let (tab, shared, inner) = (tab.clone(), shared.clone(), self.inner.clone());
         ctx.show_viewport_deferred(self.id, b, move |ui, _| {
             let window = ui.ctx().viewport_id();
-            #[cfg(windows)]
             crate::winkeys::begin(window);
             inner.lock().expect("lock").ui(ui, id, &mut tab.lock().expect("lock"), &shared);
-            #[cfg(windows)]
             crate::winkeys::end(window);
-            let _ = window;
         });
     }
 }

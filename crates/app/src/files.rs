@@ -1,48 +1,102 @@
-//! File dialogs, which exist only on Windows. Every place that uses one also accepts a typed path.
+//! File dialogs. Every place that uses one also accepts a typed path.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::{Arc, Mutex, mpsc}};
 
-use egui::Ui;
+use egui::{Context, Ui};
 
 use crate::theme::icon;
 
-/// Whether file dialogs exist here.
-pub const SUPPORTED: bool = cfg!(windows);
+/// What a dialog asks for.
+pub enum Ask { Files(&'static [&'static str]), Folder, Save(String) }
 
-/// Asks for a file name straight away.
-pub fn save_as(_name: &str) -> Option<PathBuf> {
-    #[cfg(windows)]
-    return rfd::FileDialog::new().set_file_name(_name).save_file();
-    #[cfg(not(windows))]
-    None
+impl Ask {
+    fn show(self) -> Vec<PathBuf> {
+        let d = rfd::FileDialog::new();
+        match self {
+            Ask::Files(extensions) => {
+                let d = if extensions.is_empty() { d } else { d.add_filter("Supported files", extensions) };
+                d.add_filter("All files", &["*"]).pick_files().unwrap_or_default()
+            }
+            Ask::Folder => d.pick_folder().into_iter().collect(),
+            // The dialog itself asks before replacing a file.
+            Ask::Save(name) => d.set_file_name(name).save_file().into_iter().collect(),
+        }
+    }
 }
 
-#[cfg(windows)]
-pub fn open(ui: &mut Ui, extensions: &[&str]) -> Vec<PathBuf> {
-    if !ui.button(format!("{}  Browse…", icon::FOLDER_OPEN)).clicked() { return vec![] }
-    let mut d = rfd::FileDialog::new();
-    if !extensions.is_empty() { d = d.add_filter("Supported files", extensions) }
-    d.add_filter("All files", &["*"]).pick_files().unwrap_or_default()
+/// A dialog that may still be open. Windows waits for it; elsewhere the program goes on meanwhile, because
+/// the desktop would otherwise report that it hangs.
+pub struct Dialog(mpsc::Receiver<Vec<PathBuf>>);
+
+impl Dialog {
+    pub fn open(ctx: &Context, ask: Ask) -> Self {
+        let (tx, rx) = mpsc::channel();
+        if cfg!(windows) { let _ = tx.send(ask.show()); } else {
+            let (ctx, window) = (ctx.clone(), ctx.viewport_id());
+            let _ = std::thread::Builder::new().name("dialog".into()).spawn(move || { let _ = tx.send(ask.show()); ctx.request_repaint_of(window); });
+        }
+        Self(rx)
+    }
+
+    /// What was chosen, once the dialog is closed. Nothing if it was cancelled.
+    pub fn done(&self) -> Option<Vec<PathBuf>> {
+        match self.0.try_recv() { Ok(l) => Some(l), Err(mpsc::TryRecvError::Empty) => None, Err(mpsc::TryRecvError::Disconnected) => Some(vec![]) }
+    }
 }
 
-#[cfg(windows)]
-pub fn folder(ui: &mut Ui) -> Option<PathBuf> { save(ui, None) }
-
-#[cfg(not(windows))]
-pub fn folder(_: &mut Ui) -> Option<PathBuf> { None }
-
-/// Asks where to save. The dialog itself asks before replacing a file.
-#[cfg(windows)]
-pub fn save(ui: &mut Ui, name: Option<&str>) -> Option<PathBuf> {
-    if !ui.button(format!("{}  Browse…", icon::FOLDER_OPEN)).clicked() { return None }
-    match name { Some(n) => rfd::FileDialog::new().set_file_name(n).save_file(), None => rfd::FileDialog::new().pick_folder() }
+/// Whether file dialogs exist here. Linux shows them through the desktop or through zenity.
+pub fn supported() -> bool {
+    static S: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let var = std::env::var_os;
+        cfg!(windows)
+            || var("DBUS_SESSION_BUS_ADDRESS").is_some()
+            || var("XDG_RUNTIME_DIR").is_some_and(|d| PathBuf::from(d).join("bus").exists())
+            || var("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("zenity").is_file()))
+    });
+    *S
 }
 
-#[cfg(not(windows))]
-pub fn open(_: &mut Ui, _: &[&str]) -> Vec<PathBuf> { let _ = icon::FOLDER_OPEN; vec![] }
+/// A dialog that belongs to a button, and the last frame that showed the button.
+type Open = Option<(Arc<Mutex<Dialog>>, u64)>;
 
-#[cfg(not(windows))]
-pub fn save(_: &mut Ui, _: Option<&str>) -> Option<PathBuf> { None }
+/// Opens a dialog on `clicked`, and returns what was chosen in the frame after it was closed. If whatever holds
+/// the button was closed meanwhile, the answer is dropped: it must not end up in another connection.
+/// The place in the source tells the buttons apart.
+#[track_caller]
+fn ask(ui: &Ui, clicked: bool, what: impl FnOnce() -> Ask) -> Vec<PathBuf> {
+    let (ctx, id) = (ui.ctx(), ui.scope_id().with(std::panic::Location::caller()));
+    let now = ctx.cumulative_pass_nr();
+    let mut open = ctx.data(|d| d.get_temp::<Open>(id)).flatten().filter(|(_, seen)| seen + 1 >= now);
+    if clicked && open.is_none() { open = Some((Arc::new(Mutex::new(Dialog::open(ctx, what()))), now)) }
+    let done = open.as_ref().and_then(|(d, _)| d.lock().expect("lock").done());
+    let open = if done.is_some() { None } else { open.map(|(d, _)| (d, now)) };
+    ctx.data_mut(|d| d.insert_temp::<Open>(id, open));
+    done.unwrap_or_default()
+}
+
+#[track_caller]
+fn browse(ui: &mut Ui, what: impl FnOnce() -> Ask) -> Vec<PathBuf> {
+    if !supported() { return vec![] }
+    let clicked = ui.button(format!("{}  Browse…", icon::FOLDER_OPEN)).clicked();
+    ask(ui, clicked, what)
+}
+
+#[track_caller]
+pub fn open(ui: &mut Ui, extensions: &'static [&'static str]) -> Vec<PathBuf> { browse(ui, || Ask::Files(extensions)) }
+
+#[track_caller]
+pub fn folder(ui: &mut Ui) -> Option<PathBuf> { browse(ui, || Ask::Folder).pop() }
+
+/// Asks where to save: a file with this name, or several files in a folder.
+#[track_caller]
+pub fn save(ui: &mut Ui, name: Option<&str>) -> Option<PathBuf> { browse(ui, || name.map_or(Ask::Folder, |n| Ask::Save(n.into()))).pop() }
+
+/// Asks for a folder with a button of its own.
+#[track_caller]
+pub fn folder_by(ui: &Ui, clicked: bool) -> Option<PathBuf> { ask(ui, clicked, || Ask::Folder).pop() }
+
+/// Where to save something under this name: asked for on Windows, otherwise in the folder for downloads.
+pub fn target(name: &str, dir: &str) -> Option<PathBuf> { if cfg!(windows) { Ask::Save(name.into()).show().pop() } else { Some(PathBuf::from(dir).join(name)) } }
 
 pub fn home() -> PathBuf { std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_default() }
 
@@ -55,7 +109,7 @@ pub fn documents() -> PathBuf {
 
 /// Where WinBox keeps its list by default.
 pub fn winbox_list() -> Option<PathBuf> {
-    let p = PathBuf::from(std::env::var_os("APPDATA")?).join("Mikrotik").join("Winbox").join("Addresses.cdb");
+    let p = if cfg!(windows) { PathBuf::from(std::env::var_os("APPDATA")?).join("Mikrotik").join("Winbox") } else { home().join(".local/share/MikroTik/WinBox") }.join("Addresses.cdb");
     p.exists().then_some(p)
 }
 

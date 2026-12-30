@@ -5,7 +5,7 @@ use egui::{Align, Layout, RichText, Ui, vec2};
 use rustgate_core::model::FileSettings;
 use rustgate_proto::{files::JobState, rdp::Downloads};
 
-use crate::{explorer::{JobDo, downloads, job_row, pick_folder}, files, theme::{self, icon}};
+use crate::{explorer::{JobDo, downloads, job_row}, files, theme::{self, icon}};
 
 /// How the card is shown.
 #[derive(Default)]
@@ -48,7 +48,10 @@ impl Card {
                     ui.horizontal(|ui| {
                         if s.asking { ui.spinner(); }
                         if ui.add_enabled(!s.asking, theme::primary(format!("{}  Download", icon::DOWNLOAD_SIMPLE))).clicked() { d.download(to) }
-                        if files::SUPPORTED && ui.add_enabled(!s.asking, egui::Button::new("Download to…")).clicked() && let Some(p) = pick_folder() { d.download(p) }
+                        if files::supported() {
+                            let clicked = ui.add_enabled(!s.asking, egui::Button::new("Download to…")).clicked();
+                            if let Some(p) = files::folder_by(ui, clicked) { d.download(p) }
+                        }
                     });
                 }
                 if s.jobs.is_empty() { return }

@@ -28,7 +28,7 @@ pub(super) struct Link { input: RdpInputSender, asked: Arc<Mutex<VecDeque<bool>>
 impl Link {
     pub fn new(input: RdpInputSender) -> Self { Self { input, asked: Arc::default() } }
 
-    fn send(&self, m: ClipboardMessage, ours: bool) {
+    pub fn send(&self, m: ClipboardMessage, ours: bool) {
         let mut asked = self.asked.lock().expect("lock");
         if matches!(m, ClipboardMessage::SendInitiatePaste(_)) { asked.push_back(ours) }
         let _ = self.input.send_clipboard(m);

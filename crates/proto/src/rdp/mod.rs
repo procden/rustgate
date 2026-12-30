@@ -1,4 +1,8 @@
 mod copied;
+#[cfg(not(windows))]
+mod folders;
+#[cfg(not(windows))]
+mod text;
 
 use std::sync::{Arc, Mutex};
 
@@ -52,7 +56,10 @@ impl RdpSession {
         #[cfg(windows)]
         let system = clipboard.as_ref().map(|c| c.0.backend_factory());
         #[cfg(not(windows))]
-        let system = None::<Box<dyn ironrdp_client::rdp::CliprdrBackendFactory + Send>>;
+        let system = if c.rdp.clipboard {
+            let to = link.clone();
+            text::Factory::new(|| arboard::Clipboard::new().ok(), Arc::new(move |m| to.send(m, false))).map(|f| Box::new(f) as Box<dyn ironrdp_client::rdp::CliprdrBackendFactory + Send>)
+        } else { None };
         let mut downloads = None;
         if c.rdp.clipboard && c.rdp.clipboard_files {
             let (d, mut factory) = Downloads::new(link, events.clone());
@@ -220,9 +227,9 @@ fn config(c: &Connection, at: (&str, u16), size: (u16, u16), callback: ironrdp_t
     if !c.domain.is_empty() {
         b = b.with_domain(c.domain.as_str());
     }
+    b = b.with_sound(c.rdp.sound);
     #[cfg(windows)]
     {
-        b = b.with_sound(c.rdp.sound);
         if !media_foundation() {
             b = b.with_h264_decoder(None);
         }
@@ -275,14 +282,10 @@ fn factory(found: Vec<ironrdp_rdpdr_native::RedirectedDrive>) -> Option<Box<dyn 
     Some(Box::new(ironrdp_rdpdr_native::WindowsRdpdrBackendFactory::from_drives(found).ok()?))
 }
 
-/// Elsewhere only the first folder is shared: this program is made for Windows, and this is for trying it out.
 #[cfg(not(windows))]
-fn share(id: u32, name: &str, f: &SharedFolder) -> Result<(u32, String, String), String> {
-    if std::path::Path::new(&f.path).is_dir() { Ok((id, name.into(), f.path.clone())) } else { Err("there is no such folder".into()) }
+fn share(id: u32, name: &str, f: &SharedFolder) -> Result<folders::Folder, String> {
+    if std::path::Path::new(&f.path).is_dir() { Ok(folders::Folder { id, name: name.into(), path: f.path.clone(), read_only: f.read_only }) } else { Err("there is no such folder".into()) }
 }
 
 #[cfg(not(windows))]
-fn factory(found: Vec<(u32, String, String)>) -> Option<Box<dyn RdpdrBackendFactory + Send>> {
-    let (id, name, path) = found.into_iter().next()?;
-    Some(Box::new(ironrdp_rdpdr_native::backend::NixRdpdrBackendFactory::new(path).with_drive(id, name)))
-}
+fn factory(found: Vec<folders::Folder>) -> Option<Box<dyn RdpdrBackendFactory + Send>> { Some(Box::new(folders::Factory(found))) }

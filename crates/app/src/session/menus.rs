@@ -198,7 +198,6 @@ impl Tab {
             match ScreenView::save_picture(&p, &screen) { Ok(()) => self.say(format!("Saved as {}", p.display())), Err(e) => self.out.push(Request::Say(true, format!("The picture was not saved: {e}"))) }
         }
         let view_only = self.view_only();
-        #[cfg(windows)]
         if !view_only && item(ui, icon::KEYBOARD, "Type the copied text") {
             // For sign-in screens and programs that do not let anything be pasted.
             match arboard::Clipboard::new().and_then(|mut c| c.get_text()) { Ok(t) if t.chars().count() <= 5000 => self.type_text(&t, false), Ok(_) => self.out.push(Request::Say(true, "This text is too long to type".into())), Err(_) => self.out.push(Request::Say(true, "There is no text to type".into())) }
@@ -248,11 +247,10 @@ impl Tab {
     fn set_view_only(&mut self, on: bool) { if let Some(Session::Rdp(_, v, _) | Session::Vnc(_, v)) = &mut self.session { v.view_only = on } }
 }
 
-/// Where to save something: asked for on Windows, otherwise in the folder for downloads.
+/// Where to save something, with the time in its name.
 fn target(name: &str, ending: &str, dir: &str) -> Option<PathBuf> {
     let name = format!("{} {}.{ending}", rustgate_proto::files::list::local_name(name), theme::date(theme::now() as i64, "%Y-%m-%d %H-%M-%S"));
-    if crate::files::SUPPORTED { return crate::files::save_as(&name) }
-    Some(PathBuf::from(dir).join(name))
+    crate::files::target(&name, dir)
 }
 
 /// Windows' own scaling of the remote desktop. `0` takes that of the screen the window is on.
