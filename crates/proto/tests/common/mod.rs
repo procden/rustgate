@@ -2,7 +2,9 @@
 use std::{sync::{Arc, atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed}, mpsc::Receiver}, time::{Duration, Instant}};
 
 use rustgate_core::{Connection, Protocol, Secret, trust::TrustStore};
-use rustgate_proto::{Event, Identity, files::{Answer, Command, FilesSession, Job, JobState, Kind, Options, Policy}};
+use rustgate_proto::{Event, Identity, files::{Answer, Command, FilesSession, Job, JobState, Options}};
+#[cfg(unix)]
+use rustgate_proto::files::{Kind, Policy};
 
 pub fn connection(protocol: Protocol, port: u16) -> Connection {
     let mut c = Connection::new(protocol);
@@ -13,13 +15,36 @@ pub fn connection(protocol: Protocol, port: u16) -> Connection {
     c
 }
 
+/// Handles window messages, as the program's window does. The clipboard of Windows does nothing without it.
+pub fn pump() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW};
+        let mut m = MSG::default();
+        // SAFETY: `m` is valid for writes, and the messages belong to windows of this thread.
+        unsafe { while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() { DispatchMessageW(&m); } }
+    }
+}
+
+/// A free port that no other test is given: those the system hands out itself may be taken again at once.
+pub fn free_port() -> u16 {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let start = std::process::id() as usize * 37;
+    loop {
+        let port = (20_000 + (start + NEXT.fetch_add(1, Relaxed)) % 10_000) as u16;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() { return port }
+    }
+}
+
 /// Next event that is not a status line.
 pub fn next(rx: &Receiver<Event>) -> Event {
     let end = Instant::now() + Duration::from_secs(20);
     loop {
-        match rx.recv_timeout(end.saturating_duration_since(Instant::now())).expect("event in time") {
-            Event::Status(_) => {}
-            e => return e,
+        pump();
+        match rx.recv_timeout(Duration::from_millis(10)) {
+            Ok(Event::Status(_)) => {}
+            Ok(e) => return e,
+            Err(e) => assert!(e == std::sync::mpsc::RecvTimeoutError::Timeout && Instant::now() < end, "no event in time: {e}"),
         }
     }
 }
@@ -46,6 +71,7 @@ pub fn wait(what: &str, mut ok: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(20);
     while !ok() {
         assert!(Instant::now() < end, "timed out: {what}");
+        pump();
         std::thread::sleep(Duration::from_millis(10));
     }
 }

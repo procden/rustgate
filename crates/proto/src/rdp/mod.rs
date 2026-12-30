@@ -267,6 +267,8 @@ fn share(id: u32, name: &str, f: &SharedFolder) -> Result<ironrdp_rdpdr_native::
     let path = f.path.trim().replace('/', "\\");
     // "D:" means the current folder of that drive, "D:\" all of it.
     let path = if path.len() == 2 && path.ends_with(':') { path + "\\" } else if path.len() > 3 { path.trim_end_matches('\\').to_owned() } else { path };
+    // The library only looks at how the path is written.
+    if !std::path::Path::new(&path).is_dir() { return Err("there is no such folder".into()) }
     ironrdp_rdpdr_native::RedirectedDrive::new(id, name, path, f.read_only).map_err(|_| "choose a folder that exists on a drive of this computer".into())
 }
 
