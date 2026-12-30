@@ -4,11 +4,12 @@
 //! part and wait, so distance limits them. Here many requests are under way at once, and because
 //! any part can be asked for, an interrupted download goes on once the same files are copied again.
 
-use std::{collections::{HashMap, HashSet, VecDeque}, path::{Path, PathBuf}, sync::{Arc, Mutex, mpsc}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use std::{collections::{HashMap, HashSet, VecDeque}, path::{Path, PathBuf}, sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}, mpsc}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
 use ironrdp_client::rdp::RdpInputSender;
 use ironrdp_cliprdr::{backend::{ClipboardMessage, ClipboardMessageProxy, CliprdrBackend, CliprdrBackendFactory}, pdu::*};
 
+use super::offer::{Offers, WeakOffers};
 use crate::{Events, files::{Job, JobState, list::local_name}, parts::{self, Parts}};
 
 /// Requests of this program carry this bit, those of the system's own clipboard do not.
@@ -23,16 +24,25 @@ const COPY_AGAIN: &str = "Copy the same files again on the server to continue";
 
 /// Sends clipboard messages and remembers who asked for the clipboard's content, as answers carry no mark.
 #[derive(Clone, Debug)]
-pub(super) struct Link { input: RdpInputSender, asked: Arc<Mutex<VecDeque<bool>>> }
+pub(super) struct Link { input: RdpInputSender, asked: Arc<Mutex<VecDeque<bool>>>, offers: Arc<OnceLock<WeakOffers>>,
+    /// Whether something from this computer took the place of what was copied on the server.
+    taken: Arc<AtomicBool> }
 
 impl Link {
-    pub fn new(input: RdpInputSender) -> Self { Self { input, asked: Arc::default() } }
+    pub fn new(input: RdpInputSender) -> Self { Self { input, asked: Arc::default(), offers: Arc::default(), taken: Arc::default() } }
 
     pub fn send(&self, m: ClipboardMessage, ours: bool) {
         let mut asked = self.asked.lock().expect("lock");
         if matches!(m, ClipboardMessage::SendInitiatePaste(_)) { asked.push_back(ours) }
+        if matches!(m, ClipboardMessage::SendInitiateCopy(_) | ClipboardMessage::SendInitiateFileCopy(_)) {
+            self.taken.store(true, Ordering::Relaxed);
+            if !ours && let Some(o) = self.offers.get() { o.replaced() }
+        }
         let _ = self.input.send_clipboard(m);
     }
+
+    /// Lets these offers know when something else is copied on this computer.
+    pub(super) fn tell(&self, o: WeakOffers) { let _ = self.offers.set(o); }
 
     /// Whether the answer that just arrived is for this program.
     fn ours(&self) -> bool { self.asked.lock().expect("lock").pop_front().unwrap_or(false) }
@@ -47,13 +57,13 @@ enum Msg {
     Offer(Option<ClipboardFormatId>),
     List(Option<(Vec<FileDescriptor>, Option<u32>)>),
     Data(u32, Option<Vec<u8>>),
-    Download(PathBuf), Pause(u64), Continue(u64), Cancel(u64), Dismiss, Clear,
+    Download(PathBuf), Pause(u64), Continue(u64), Cancel(u64), Dismiss, Clear(PathBuf), Forget(PathBuf),
     Leave(mpsc::Sender<Left>), Restore(Left),
 }
 
 /// Stands between the channel and the system's clipboard, and picks out what belongs to downloads.
 #[derive(Debug)]
-struct Backend { system: Option<Box<dyn CliprdrBackend>>, link: Link, to: mpsc::Sender<Msg> }
+struct Backend { system: Option<Box<dyn CliprdrBackend>>, link: Link, to: mpsc::Sender<Msg>, offers: Offers }
 
 ironrdp_core::impl_as_any!(Backend);
 
@@ -66,17 +76,23 @@ macro_rules! pass { ($($name:ident($($arg:ident: $t:ty),*);)*) => { $(fn $name(&
 
 impl CliprdrBackend for Backend {
     pass! {
-        on_ready();
         on_format_list_response(ok: bool);
-        on_process_negotiated_capabilities(c: ClipboardGeneralCapabilityFlags);
         on_format_data_request(r: FormatDataRequest);
-        on_file_contents_request(r: FileContentsRequest);
-        on_lock(id: LockDataId);
-        on_unlock(id: LockDataId);
         on_outgoing_locks_cleared(ids: &[LockDataId]);
         on_outgoing_locks_expired(ids: &[LockDataId]);
     }
 
+    fn on_ready(&mut self) { if let Some(s) = &mut self.system { s.on_ready() } self.offers.ready() }
+    fn on_process_negotiated_capabilities(&mut self, c: ClipboardGeneralCapabilityFlags) {
+        self.offers.negotiated(c);
+        if let Some(s) = &mut self.system { s.on_process_negotiated_capabilities(c) }
+    }
+    fn on_lock(&mut self, id: LockDataId) { self.offers.lock(id.0); if let Some(s) = &mut self.system { s.on_lock(id) } }
+    fn on_unlock(&mut self, id: LockDataId) { self.offers.unlock(id.0); if let Some(s) = &mut self.system { s.on_unlock(id) } }
+    fn on_file_contents_request(&mut self, r: FileContentsRequest) {
+        let Some(r) = self.offers.request(r) else { return };
+        match &mut self.system { Some(s) => s.on_file_contents_request(r), None => self.link.send(ClipboardMessage::SendFileContentsResponse(FileContentsResponse::new_error(r.stream_id)), true) }
+    }
     fn temporary_directory(&self) -> &str { ".cliprdr" }
     fn max_message_size(&self) -> Option<usize> { self.system.as_ref().and_then(|s| s.max_message_size()) }
     fn client_capabilities(&self) -> ClipboardGeneralCapabilityFlags {
@@ -88,10 +104,13 @@ impl CliprdrBackend for Backend {
         match &mut self.system { Some(s) => s.on_request_format_list(), None => self.link.send(ClipboardMessage::SendInitiateCopy(vec![]), true) }
     }
     fn on_remote_copy(&mut self, formats: &[ClipboardFormat]) {
+        self.offers.replaced();
+        self.link.taken.store(false, Ordering::Relaxed);
         self.tell(Msg::Offer(formats.iter().find(|f| f.name().is_some_and(|n| n.value() == ClipboardFormatName::FILE_LIST.value())).map(|f| f.id())));
         if let Some(s) = &mut self.system { s.on_remote_copy(formats) }
     }
     fn on_remote_empty_copy(&mut self) {
+        self.offers.replaced();
         self.tell(Msg::Offer(None));
         if let Some(s) = &mut self.system { s.on_remote_empty_copy() }
     }
@@ -108,16 +127,17 @@ impl CliprdrBackend for Backend {
     fn elapsed_ms(&self, since: u64) -> u64 { self.now_ms().saturating_sub(since) }
 }
 
-fn epoch() -> Instant { static E: std::sync::OnceLock<Instant> = std::sync::OnceLock::new(); *E.get_or_init(Instant::now) }
+fn epoch() -> Instant { static E: OnceLock<Instant> = OnceLock::new(); *E.get_or_init(Instant::now) }
 
-pub(super) struct Factory { pub system: Option<Box<dyn CliprdrBackendFactory + Send>>, link: Link, to: mpsc::Sender<Msg> }
+pub(super) struct Factory { pub system: Option<Box<dyn CliprdrBackendFactory + Send>>, link: Link, to: mpsc::Sender<Msg>, offers: Offers }
 
 impl CliprdrBackendFactory for Factory {
     fn build_cliprdr_backend(&self) -> Box<dyn CliprdrBackend> {
         epoch();
         self.link.asked.lock().expect("lock").clear();
         let _ = self.to.send(Msg::Reset);
-        Box::new(Backend { system: self.system.as_ref().map(|s| s.build_cliprdr_backend()), link: self.link.clone(), to: self.to.clone() })
+        self.offers.reset();
+        Box::new(Backend { system: self.system.as_ref().map(|s| s.build_cliprdr_backend()), link: self.link.clone(), to: self.to.clone(), offers: self.offers.clone() })
     }
 }
 
@@ -137,21 +157,29 @@ pub struct Copied {
 #[derive(Default)]
 pub struct Left(Vec<Task>);
 
-impl Left { pub fn is_empty(&self) -> bool { self.0.is_empty() } }
+impl Left {
+    pub fn is_empty(&self) -> bool { self.0.is_empty() }
+    /// Drops downloads into folders below this one.
+    pub fn forget(&mut self, dir: &Path) { self.0.retain(|t| !t.dir.starts_with(dir)) }
+}
 
 /// Downloads of one session. They run on a thread of their own.
-pub struct Downloads { shown: Arc<Mutex<Copied>>, to: mpsc::Sender<Msg> }
+pub struct Downloads { shown: Arc<Mutex<Copied>>, to: mpsc::Sender<Msg>, taken: Arc<AtomicBool> }
 
 impl Downloads {
-    pub(super) fn new(link: Link, events: Events) -> (Self, Factory) {
+    pub(super) fn new(link: Link, events: Events, offers: Offers) -> (Self, Factory) {
         let (to, rx) = mpsc::channel();
         let shown = Arc::<Mutex<Copied>>::default();
         let mut w = Worker { rx, link: link.clone(), shown: shown.clone(), events, tasks: vec![], format: None, offered: false, asking: false, error: None, list: None, start: vec![], flights: HashMap::new(), stream: 0, last: 0, speed: Speed::default(), open: vec![], again: vec![], published: Instant::now(), meter: (Instant::now(), 0) };
         std::thread::Builder::new().name("rdp files".into()).spawn(move || w.run()).expect("a thread");
-        (Self { shown, to: to.clone() }, Factory { system: None, link, to })
+        (Self { shown, to: to.clone(), taken: link.taken.clone() }, Factory { system: None, link, to, offers })
     }
 
-    pub fn shown(&self) -> Copied { self.shown.lock().expect("lock").clone() }
+    pub fn shown(&self) -> Copied {
+        let mut s = self.shown.lock().expect("lock").clone();
+        s.offered &= !self.taken.load(Ordering::Relaxed);
+        s
+    }
     /// Downloads what was copied on the server into this folder.
     pub fn download(&self, dir: PathBuf) { let _ = self.to.send(Msg::Download(dir)); }
     pub fn pause(&self, id: u64) { let _ = self.to.send(Msg::Pause(id)); }
@@ -159,8 +187,10 @@ impl Downloads {
     pub fn cancel(&self, id: u64) { let _ = self.to.send(Msg::Cancel(id)); }
     /// Stops offering what was copied.
     pub fn dismiss(&self) { let _ = self.to.send(Msg::Dismiss); }
-    /// Forgets downloads that have ended.
-    pub fn clear(&self) { let _ = self.to.send(Msg::Clear); }
+    /// Forgets downloads that have ended, except those into folders below `but`.
+    pub fn clear(&self, but: &Path) { let _ = self.to.send(Msg::Clear(but.into())); }
+    /// Ends and forgets downloads into folders below this one.
+    pub fn forget(&self, dir: &Path) { let _ = self.to.send(Msg::Forget(dir.into())); }
 
     /// Ends all downloads and returns those that are not complete.
     pub fn leave(&self) -> Left {
@@ -324,7 +354,12 @@ impl Worker {
                 if !t.bound && self.format.is_some() { self.ask() }
             }
             Msg::Dismiss => (self.offered, self.error) = (false, None),
-            Msg::Clear => self.tasks.retain(|t| t.job.active() || matches!(t.job.state, JobState::Paused(_))),
+            Msg::Clear(but) => self.tasks.retain(|t| t.job.active() || matches!(t.job.state, JobState::Paused(_)) || t.dir.starts_with(&but)),
+            Msg::Forget(dir) => {
+                if self.running().is_some_and(|t| self.tasks[t].dir.starts_with(&dir)) { self.halt("") }
+                self.tasks.retain(|t| !t.dir.starts_with(&dir));
+                self.start.retain(|d| !d.starts_with(&dir));
+            }
             Msg::Restore(left) => for mut t in left.0 { self.last += 1; t.job.id = self.last; self.tasks.push(t) },
             Msg::Leave(_) => {}
         }

@@ -3,7 +3,9 @@
 ## 0.6.0
 
 ### Added
-- RustGate for Linux, as an AppImage. It has what the Windows version has, except for copying files to a remote desktop with Ctrl+V, for which there are shared folders.
+- RustGate for Linux, as an AppImage.
+- Files go from one open connection to another, in any direction between SSH, SFTP, FTP and remote desktops: **Send to…** in a file pane and on copied files of a remote desktop, or drag them between sessions side by side. They pass through this computer, and go on after a connection broke. **Move** deletes the originals only when everything has arrived.
+- Files of this computer can be sent to a remote desktop with **Send**, or by dropping them on it, and are pasted there with Ctrl+V.
 
 ### Fixed
 - Num Lock and Pause are sent to remote desktops with the codes that servers expect.

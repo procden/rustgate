@@ -68,7 +68,7 @@ impl Inner {
             if !top && ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::CTRL | Modifiers::SHIFT, Key::W))) { ctx.send_viewport_cmd(ViewportCommand::Close) }
             let files: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
             if !files.is_empty() && !tab.drop_files(&files) { self.toasts.error("Open the files of this server first, then drop here to upload") }
-            if tab.takes_files() && ctx.input(|i| !i.raw.hovered_files.is_empty()) { drop_hint(&ctx, "Drop to upload") }
+            if let Some(t) = tab.takes_files() && ctx.input(|i| !i.raw.hovered_files.is_empty()) { drop_hint(&ctx, t) }
             let place = Place { detached: true, full: self.full, ..Place::default() };
             let fill = ui.visuals().panel_fill;
             egui::CentralPanel::default().frame(egui::Frame::new().fill(fill)).show(ui, |ui| ui.push_id(id, |ui| tab.ui(ui, &look, &place)));

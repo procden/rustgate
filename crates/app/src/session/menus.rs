@@ -204,6 +204,7 @@ impl Tab {
         }
         if check(ui, view_only, "Only watch, send no keys or clicks") { self.set_view_only(!view_only) }
         if let Some(Session::Rdp(s, ..)) = &mut self.session && !view_only {
+            if s.offers.is_some() && crate::files::supported() && item(ui, icon::PAPER_PLANE_TILT, "Send files to this desktop…") { self.choosing = Some(crate::files::Dialog::open(ui.ctx(), crate::files::Ask::Files(&[]))) }
             ui.menu_button(format!("{}   Open on the server", icon::APP_WINDOW), |ui| {
                 ui.set_width(200.0);
                 for (glyph, name, keys) in OPEN { if item(ui, glyph, name) { combo(s, keys) } }
@@ -242,7 +243,7 @@ impl Tab {
         self.out.extend(said.into_iter().map(|(bad, t)| Request::Say(bad, t)));
     }
 
-    fn view_only(&self) -> bool { match &self.session { Some(Session::Rdp(_, v, _) | Session::Vnc(_, v)) => v.view_only, _ => false } }
+    pub(super) fn view_only(&self) -> bool { match &self.session { Some(Session::Rdp(_, v, _) | Session::Vnc(_, v)) => v.view_only, _ => false } }
 
     fn set_view_only(&mut self, on: bool) { if let Some(Session::Rdp(_, v, _) | Session::Vnc(_, v)) = &mut self.session { v.view_only = on } }
 }

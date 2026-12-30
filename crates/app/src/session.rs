@@ -7,9 +7,11 @@ use rustgate_core::{Connection, Protocol, Secret, model::{FileSettings, Snippet,
 use rustgate_proto::{Event, Events, Identity, Prompt, files::{FilesSession, Options, Unfinished}, rdp::{Left, RdpOperation, RdpSession, Scancode}, routeros::RouterSession, ssh::SshSession, telnet::TelnetSession, terminal::{Console, Shell, Size}, vnc::VncSession};
 use tokio::runtime::Handle;
 
-use crate::{downloads::Card, explorer::Explorer, keys, router::RouterView, screen::{FULL_SCREEN, ScreenView}, sidebar::item, term::TermView, theme::{self, icon}};
+use crate::{downloads::Card, explorer::Explorer, keys, router::RouterView, screen::{FULL_SCREEN, ScreenView}, sidebar::item, term::TermView, theme::{self, icon}, transfers::What};
 
+mod bridge;
 mod menus;
+pub use bridge::End;
 pub use menus::{COLORS, FITS, SPEEDS, scale};
 
 /// Settings every window needs, also while the vault is locked.
@@ -57,6 +59,10 @@ pub enum Request {
     /// Leaves the sessions it is shown beside.
     Alone,
     Duplicate,
+    /// Asks which connection these files of this one go to.
+    Send(What),
+    /// Copies files of another session to this one, into this folder.
+    Take { from: u64, what: What, folder: String },
     /// Saves how this connection is shown.
     Keep,
     /// Opens the network tools for this server.
@@ -97,6 +103,10 @@ pub struct Tab {
     on_top: bool,
     /// Where files are saved without asking.
     downloads_dir: String,
+    /// Files of this computer on their way to the clipboard of a remote desktop.
+    own_offer: Option<u64>,
+    /// An open file dialog that chooses them.
+    choosing: Option<crate::files::Dialog>,
 }
 
 const RETRY: [u64; 5] = [2, 5, 10, 20, 30];
@@ -110,7 +120,7 @@ impl Tab {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed), c, state: State::Connecting("Connecting".into()), since: None, untrusted: None, prompt: None, session: None, events: None, entered: None, left: vec![], left_rdp: Left::default(), form: None,
-            window: Arc::new(Mutex::new(ViewportId::ROOT)), out: vec![], retry: None, tries: 0, bar_until: Instant::now(), pinned: false, keep: None, on_top: false, downloads_dir: String::new(),
+            window: Arc::new(Mutex::new(ViewportId::ROOT)), out: vec![], retry: None, tries: 0, bar_until: Instant::now(), pinned: false, keep: None, on_top: false, downloads_dir: String::new(), own_offer: None, choosing: None,
         }
     }
 
@@ -235,6 +245,10 @@ impl Tab {
                 }
             }
         }
+        if let Some(Session::Ssh(x)) = &mut self.session && let Some(f) = &mut x.files { f.receive(ctx) }
+        if let Some(Session::Files(f)) = &mut self.session { f.receive(ctx) }
+        self.watch_offer();
+        if let Some(found) = self.choosing.as_ref().and_then(|d| d.done()) { self.choosing = None; self.offer_own(&found) }
         if let Some(Session::Ssh(x)) = &mut self.session && let Some(f) = &mut x.files { self.out.extend(f.said.drain(..).map(|(bad, t)| Request::Say(bad, t))) }
         if let Some(Session::Files(f)) = &mut self.session { self.out.extend(f.said.drain(..).map(|(bad, t)| Request::Say(bad, t))) }
         self.downloads_dir = crate::explorer::downloads(&look.files).display().to_string();
@@ -291,10 +305,15 @@ impl Tab {
     /// Takes files dropped on the window, if it shows a server's files.
     pub fn drop_files(&mut self, paths: &[PathBuf]) -> bool {
         if !matches!(self.state, State::Connected) { return false }
+        if matches!(self.end_of_transfer(), Some(End::Desktop)) { self.offer_own(paths); return true }
         self.explorer().map(|e| e.upload(paths)).is_some()
     }
 
-    pub fn takes_files(&mut self) -> bool { matches!(self.state, State::Connected) && self.explorer().is_some() }
+    /// What dropping files here does, if it does anything.
+    pub fn takes_files(&mut self) -> Option<&'static str> {
+        if matches!(self.end_of_transfer(), Some(End::Desktop)) { return Some("Drop, then press Ctrl+V on the server") }
+        (matches!(self.state, State::Connected) && self.explorer().is_some()).then_some("Drop to upload")
+    }
 
     pub fn find(&mut self) { if let Some((_, v)) = self.terminal() { v.search() } }
 
@@ -349,6 +368,7 @@ impl Tab {
             } else { return self.closed_ui(ui, why) }
         }
         let connecting = matches!(self.state, State::Connecting(_));
+        let mut paste = false;
         match &mut self.session {
             _ if connecting => { ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.36);
@@ -357,12 +377,12 @@ impl Tab {
                 if let State::Connecting(s) = &self.state { ui.label(RichText::new(format!("{s}…")).size(16.0)); }
                 ui.weak(self.c.address());
             }); }
-            Some(Session::Ssh(x)) => x.ui(ui, &self.c, look),
+            Some(Session::Ssh(x)) => x.ui(ui, self.id, &self.c, look),
             Some(Session::Telnet(s, v)) => { let (o, size) = terminal_look(&self.c, look); v.ui(ui, &s.console, &o, size) }
-            Some(Session::Files(f)) => f.ui(ui, &self.c.host, &look.files),
+            Some(Session::Files(f)) => f.ui(ui, self.id, &self.c.host, &look.files),
             Some(Session::Rdp(s, v, card)) => {
                 v.rdp(ui, s, self.c.rdp.dynamic_resolution, &self.c.screen);
-                if let Some(d) = &s.downloads { card.ui(ui, d, &look.files) }
+                match card.ui(ui, s, &look.files) { Some(crate::downloads::CardDo::Send) => self.out.push(Request::Send(What::Copied)), Some(crate::downloads::CardDo::Paste) => paste = true, None => {} }
             }
             Some(Session::Vnc(s, v)) => v.vnc(ui, s, &self.c.screen),
             Some(Session::Router(s, v)) => {
@@ -371,6 +391,9 @@ impl Tab {
             }
             None => {}
         }
+        if paste { self.paste_there() }
+        self.drop_on_desktop(ui);
+        self.wishes();
         if let Some(z) = self.terminal().and_then(|(_, v)| v.zoom.take()) { self.zoom(z, look) }
     }
 
@@ -591,18 +614,18 @@ impl Ssh {
         if self.files_on && self.files.is_none() { self.files = Some(Box::new(Explorer::new(self.s.files(options(&look.files)), c, look.files.clone(), c.protocol == Protocol::Sftp))) }
     }
 
-    fn ui(&mut self, ui: &mut Ui, c: &Connection, look: &Look) {
+    fn ui(&mut self, ui: &mut Ui, tab: u64, c: &Connection, look: &Look) {
         let size = ui.available_size();
         let ssh = c.protocol == Protocol::Ssh;
         if self.files_on && let Some(f) = &mut self.files {
-            if !self.terminal_on { return f.ui(ui, &c.host, &look.files) }
+            if !self.terminal_on { return f.ui(ui, tab, &c.host, &look.files) }
             if ssh {
-                egui::Panel::right(ui.scope_id().with("files")).frame(egui::Frame::new().fill(ui.visuals().panel_fill)).default_size(size.x * 0.44).size_range(260.0..=(size.x - 200.0).max(270.0)).show(ui, |ui| f.ui(ui, &c.host, &look.files));
+                egui::Panel::right(ui.scope_id().with("files")).frame(egui::Frame::new().fill(ui.visuals().panel_fill)).default_size(size.x * 0.44).size_range(260.0..=(size.x - 200.0).max(270.0)).show(ui, |ui| f.ui(ui, tab, &c.host, &look.files));
             }
         }
         if !ssh {
             egui::Panel::bottom(ui.scope_id().with("shell")).frame(egui::Frame::NONE).resizable(true).default_size(size.y * 0.38).size_range(90.0..=(size.y - 160.0).max(100.0)).show(ui, |ui| self.console(ui, c, look));
-            if let Some(f) = &mut self.files { f.ui(ui, &c.host, &look.files) }
+            if let Some(f) = &mut self.files { f.ui(ui, tab, &c.host, &look.files) }
             return;
         }
         self.console(ui, c, look);

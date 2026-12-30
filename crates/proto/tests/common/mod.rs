@@ -166,6 +166,21 @@ pub fn exercise(s: &mut FilesSession, root: &str, disk: &std::path::Path) {
     assert!(here("down/inner dir/empty").is_dir());
     if dated { assert_eq!(fs::metadata(here("down/big.bin")).unwrap().modified().unwrap(), old) }
 
+    // The original is only deleted if it still is what was copied.
+    let id = s.copy(true, text("up/inner dir"), at("moved"), None);
+    assert_eq!(finished(s, id).state, JobState::Done);
+    let gone = |s: &mut FilesSession, n: (usize, u64)| ask(s, Command::RemoveCopied(vec![(at("moved"), true)], n));
+    for wrong in [(1, 4), (2, 5), (0, 0)] { assert!(gone(s, wrong).is_err_and(|e| e.contains("were kept"))) }
+    assert!(disk.join("moved/empty").is_dir());
+    assert_eq!(gone(s, (1, 5)), Ok(Answer::Done));
+    assert!(!disk.join("moved").exists());
+
+    // Copies of one folder can be left out when the list is tidied, and be dropped.
+    s.clear(&here("up/inner dir"));
+    assert_eq!(s.jobs().len(), 1);
+    s.forget(local.path());
+    assert!(s.jobs().is_empty());
+
     // An existing file is never replaced without asking.
     fs::write(here("note"), "new").unwrap();
     fs::write(disk.join("note"), "old").unwrap();

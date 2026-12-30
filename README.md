@@ -42,10 +42,18 @@ Download `RustGate-x86_64.AppImage`, allow it to run (`chmod +x`), and start it.
 
 It does what the Windows version does, with these differences:
 
-- Copied text goes both ways between your computer and a remote desktop. Files come from the server with the download of RustGate; the other way there are shared folders instead of Ctrl+V.
+- Copied text goes both ways between your computer and a remote desktop. Files come from the server with the download of RustGate. To bring files there, drop them on the remote desktop or choose **Send**, and paste them there with Ctrl+V.
 - In full screen, Alt+Tab, the Windows key and other shortcuts of the desktop go to the remote desktop (RDP). In a normal window they stay with your desktop.
 - Remote desktops are drawn without H.264.
 - Pictures and texts are saved to the folder for downloads without asking for a name.
+
+### Files from one connection to another
+
+Choose files in a file pane, or copy some on a remote desktop with Ctrl+C, and press **Send to…**. Any other open connection can take them. With two sessions side by side you can also drag them across.
+
+- The servers do not have to reach each other: everything passes through your computer, in a private folder that is emptied afterwards. It needs room for the files on your disk.
+- A remote desktop does not tell which folder is open there. So open the folder and press Ctrl+V, or **Paste now**.
+- **Move** deletes the originals only when everything has arrived, nothing was skipped, and nothing with the same name was there before. It is not offered for files copied on a remote desktop.
 
 ### Files on a remote desktop
 

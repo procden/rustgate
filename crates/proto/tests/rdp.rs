@@ -54,9 +54,29 @@ impl RdpServerInputHandler for Input {
 
 /// Files on the server's clipboard, and the drive the client shares.
 #[derive(Clone, Default)]
-struct Shared { files: Arc<Mutex<Vec<(String, Option<Vec<u8>>)>>>, events: Arc<Mutex<Option<UnboundedSender<ServerEvent>>>>, asked: Arc<Mutex<Vec<(u64, u32)>>>, drive: Arc<Mutex<Vec<String>>> }
+struct Shared { files: Arc<Mutex<Vec<(String, Option<Vec<u8>>)>>>, events: Arc<Mutex<Option<UnboundedSender<ServerEvent>>>>, asked: Arc<Mutex<Vec<(u64, u32)>>>, drive: Arc<Mutex<Vec<String>>>,
+    /// The client's clipboard: the format of its files, their list, and what was read of them.
+    theirs: Arc<Mutex<(Option<ClipboardFormatId>, Vec<FileDescriptor>, Vec<(u32, Option<Vec<u8>>)>)>> }
 
 impl Shared {
+    /// What Ctrl+V does on the server.
+    fn paste(&self) -> Vec<FileDescriptor> {
+        wait("files on the clipboard", || self.theirs.lock().unwrap().0.is_some());
+        let format = self.theirs.lock().unwrap().0.unwrap();
+        self.theirs.lock().unwrap().1.clear();
+        self.send(ServerEvent::Clipboard(ClipboardMessage::SendInitiatePaste(format)));
+        wait("the list", || !self.theirs.lock().unwrap().1.is_empty());
+        self.theirs.lock().unwrap().1.clone()
+    }
+    fn read(&self, index: i32, position: u64, requested_size: u32) -> Option<Vec<u8>> {
+        static STREAM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+        let stream_id = STREAM.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let flags = if requested_size == 0 { FileContentsFlags::SIZE } else { FileContentsFlags::RANGE };
+        self.send(ServerEvent::Clipboard(ClipboardMessage::SendFileContentsRequest(FileContentsRequest { stream_id, index, flags, position, requested_size: if requested_size == 0 { 8 } else { requested_size }, data_id: None })));
+        wait("content", || self.theirs.lock().unwrap().2.iter().any(|x| x.0 == stream_id));
+        self.theirs.lock().unwrap().2.iter().find(|x| x.0 == stream_id).unwrap().1.clone()
+    }
+
     fn send(&self, e: ServerEvent) { let _ = self.events.lock().unwrap().as_ref().expect("connected").send(e); }
     /// What Ctrl+C does on the server.
     fn copy(&self, files: &[(&str, Option<Vec<u8>>)]) {
@@ -86,7 +106,8 @@ impl CliprdrBackend for Side {
     fn on_ready(&mut self) {}
     fn on_request_format_list(&mut self) {}
     fn on_process_negotiated_capabilities(&mut self, _: ClipboardGeneralCapabilityFlags) {}
-    fn on_remote_copy(&mut self, _: &[ClipboardFormat]) {}
+    fn on_remote_copy(&mut self, f: &[ClipboardFormat]) { self.0.theirs.lock().unwrap().0 = f.iter().find(|f| f.name().is_some_and(|n| n.value() == ClipboardFormatName::FILE_LIST.value())).map(|f| f.id()) }
+    fn on_remote_file_list(&mut self, files: &[FileDescriptor], _: Option<u32>) { self.0.theirs.lock().unwrap().1 = files.to_vec() }
     fn on_format_data_request(&mut self, _: FormatDataRequest) {}
     fn on_format_data_response(&mut self, _: FormatDataResponse<'_>) {}
     fn on_file_contents_request(&mut self, r: FileContentsRequest) {
@@ -98,7 +119,7 @@ impl CliprdrBackend for Side {
         };
         self.0.send(ServerEvent::Clipboard(ClipboardMessage::SendFileContentsResponse(answer)));
     }
-    fn on_file_contents_response(&mut self, _: FileContentsResponse<'_>) {}
+    fn on_file_contents_response(&mut self, r: FileContentsResponse<'_>) { self.0.theirs.lock().unwrap().2.push((r.stream_id(), (!r.is_error()).then(|| r.data().to_vec()))) }
     fn on_lock(&mut self, _: LockDataId) {}
     fn on_unlock(&mut self, _: LockDataId) {}
 }
@@ -286,6 +307,71 @@ fn copied_files_arrive_fast_from_far_away_and_survive_a_break() {
     let again: u64 = shared.asked.lock().unwrap().iter().map(|a| u64::from(a.1)).sum();
     assert!(again < 40_100_000, "{again}");
     assert!(std::fs::read_dir(local.path()).unwrap().all(|f| !f.unwrap().file_name().to_string_lossy().contains(".part")));
+}
+
+#[test]
+fn files_from_here_can_be_pasted_on_the_server() {
+    let shared = Shared::default();
+    let port = server(Arc::default(), shared.clone());
+    let rt = runtime();
+    let c = connection(Protocol::Rdp, port);
+    let (events, rx) = Events::new(|| {});
+    let _s = RdpSession::open(rt.handle(), &c, Default::default(), (640, 480), events).unwrap();
+    let trust = pin(untrusted(&rx));
+    let (events, rx) = Events::new(|| {});
+    let s = RdpSession::open(rt.handle(), &c, trust, (640, 480), events).unwrap();
+    let o = s.offers.as_ref().unwrap();
+
+    let local = tempfile::tempdir().unwrap();
+    let data = big(3_000_123);
+    std::fs::create_dir(local.path().join("dir")).unwrap();
+    std::fs::write(local.path().join("dir/گزارش.bin"), &data).unwrap();
+    std::fs::write(local.path().join("empty"), "").unwrap();
+    // Offered before the connection is ready, so it has to wait.
+    let id = o.offer(vec![local.path().join("dir"), local.path().join("empty")]);
+    connected(&rx);
+    let list = shared.paste();
+    let seen: Vec<_> = list.iter().map(|f| (f.relative_path.clone().unwrap_or_default(), f.name.clone(), f.file_size)).collect();
+    assert_eq!(seen, [(String::new(), "dir".into(), None), ("dir".into(), "گزارش.bin".into(), Some(3_000_123)), (String::new(), "empty".into(), Some(0))]);
+    let now = o.state(id).unwrap();
+    assert_eq!((now.files, now.total, now.sent, now.done, now.alive, now.name.as_str()), (2, 3_000_123, 0, false, true, "dir and 1 more"));
+
+    assert_eq!(shared.read(1, 0, 0).unwrap(), 3_000_123u64.to_le_bytes());
+    let mut got = vec![];
+    while got.len() < data.len() { got.extend(shared.read(1, got.len() as u64, (data.len() - got.len()).min(1_000_000) as u32).unwrap()) }
+    assert!(got == data);
+    assert!(!o.state(id).unwrap().done);
+    shared.read(2, 0, 0).unwrap();
+    assert!(o.state(id).unwrap().done);
+    // A folder has no content, and nothing else on this computer can be asked for.
+    assert_eq!((shared.read(0, 0, 10), shared.read(3, 0, 10)), (None, None));
+
+    // A later offer takes its place, and a copy on the server ends that one.
+    std::fs::write(local.path().join("second"), "2").unwrap();
+    // The server must know of the new list before it asks, or it means the old one.
+    shared.theirs.lock().unwrap().0 = None;
+    let second = o.offer(vec![local.path().join("second")]);
+    wait("the second", || o.current().is_some_and(|c| c.id == second));
+    wait("its list", || shared.paste()[0].name == "second");
+    assert_eq!(shared.read(0, 0, 1).unwrap(), b"2");
+    shared.copy(&[("theirs", Some(vec![1]))]);
+    wait("the end", || o.current().is_none());
+    assert!(o.state(second).unwrap().done);
+
+    // Taking an offer back empties the clipboard there.
+    shared.theirs.lock().unwrap().0 = None;
+    wait("the other side's files", || s.downloads.as_ref().unwrap().shown().offered);
+    let third = o.offer(vec![local.path().join("second")]);
+    wait("the third", || shared.theirs.lock().unwrap().0.is_some() && o.current().is_some_and(|c| c.id == third));
+    assert!(!s.downloads.as_ref().unwrap().shown().offered);
+    o.withdraw(third);
+    wait("nothing to paste", || shared.theirs.lock().unwrap().0.is_none());
+    assert!(!o.state(third).unwrap().alive);
+
+    // What cannot be offered says so.
+    let bad = o.offer(vec![local.path().join("none")]);
+    wait("the error", || o.state(bad).unwrap().error.is_some());
+    assert_eq!(o.state(u64::MAX), None);
 }
 
 #[test]

@@ -9,7 +9,7 @@ mod ftp;
 pub mod list;
 mod sftp;
 
-use std::sync::{Arc, Mutex, mpsc as sync};
+use std::{path::Path, sync::{Arc, Mutex, mpsc as sync}};
 
 use rustgate_core::{Connection, trust::TrustStore};
 use tokio::{runtime::Handle, sync::{Notify, mpsc}, task::JoinSet};
@@ -57,6 +57,8 @@ pub enum Command {
     Rename(String, String),
     /// Paths, and whether each is a folder. Folders are removed with everything in them.
     Remove(Vec<(String, bool)>),
+    /// Like `Remove`, after making sure that these hold exactly so many files and bytes, as many as were copied from them.
+    RemoveCopied(Vec<(String, bool)>, (usize, u64)),
     Mode(String, u32),
     /// Reads a small file to edit it.
     Read(String),
@@ -132,6 +134,12 @@ impl Job {
     pub(crate) fn new(id: u64, upload: bool, name: String, from: String, to: String) -> Self {
         Self { id, upload, name, from, to, state: JobState::Waiting, done: 0, total: 0, files: (0, 0), skipped: 0, rate: 0.0, policy: None, held: false }
     }
+
+    /// Its path on this computer.
+    pub fn here(&self) -> &Path { Path::new(if self.upload { &self.from } else { &self.to }) }
+
+    /// Whether something that existed at the target had to be dealt with, or might have been.
+    pub fn met_existing(&self) -> bool { self.policy.is_some() }
 
     pub fn active(&self) -> bool { matches!(self.state, JobState::Waiting | JobState::Running | JobState::Conflict(_)) }
 }
@@ -240,8 +248,14 @@ impl FilesSession {
         self.queue.changed.notify_waiters();
     }
 
-    /// Forgets copies that have ended.
-    pub fn clear(&self) { self.queue.jobs.lock().expect("lock").retain(|j| j.active() || matches!(j.state, JobState::Paused(_))) }
+    /// Forgets copies that have ended, except those from or into folders of this computer below `but`.
+    pub fn clear(&self, but: &Path) { self.queue.jobs.lock().expect("lock").retain(|j| j.active() || matches!(j.state, JobState::Paused(_)) || j.here().starts_with(but)) }
+
+    /// Ends and forgets copies from or into folders of this computer below this one.
+    pub fn forget(&self, dir: &Path) {
+        self.queue.jobs.lock().expect("lock").retain(|j| !j.here().starts_with(dir));
+        self.queue.changed.notify_waiters();
+    }
 }
 
 /// Opens connections to one server.
@@ -368,6 +382,12 @@ impl Server {
                 for (path, folder) in items { if *folder { remove_all(r, path).await? } else { r.remove_file(path).await? } }
                 Answer::Done
             }
+            Command::RemoveCopied(items, copied) => {
+                let mut found = (0, 0);
+                for (path, _) in items { count(r, path, &mut found).await? }
+                if found != *copied { return Err(Problem::Refused("the originals were kept, because they changed while they were copied".into())) }
+                Box::pin(self.run(r, &Command::Remove(items.clone()))).await?
+            }
             Command::Read(p) => {
                 let e = r.stat(p).await?;
                 if e.kind == Kind::Folder { return Err(Problem::Refused("this is a folder".into())) }
@@ -401,6 +421,22 @@ impl Server {
 fn may_remove(path: &str) -> bool {
     let mut parts = path.split('/').filter(|p| !p.is_empty()).peekable();
     path.starts_with('/') && parts.peek().is_some() && parts.all(|p| !matches!(p.trim(), "" | "." | ".."))
+}
+
+/// Counts files and their bytes the way a copy does.
+async fn count(r: &mut Remote, path: &str, n: &mut (usize, u64)) -> Result<(), Problem> {
+    let e = r.stat(path).await?;
+    if e.kind != Kind::Folder { *n = (n.0 + 1, n.1 + e.size); return Ok(()) }
+    for e in r.list(path).await? {
+        let inner = join(path, &e.name);
+        match e.kind {
+            Kind::Folder => Box::pin(count(r, &inner, n)).await?,
+            Kind::File => *n = (n.0 + 1, n.1 + e.size),
+            // Never into a folder behind a link: it could lead back up.
+            Kind::Link => match r.stat(&inner).await? { e if e.kind == Kind::File => *n = (n.0 + 1, n.1 + e.size), _ => return Err(Problem::Refused(format!("{inner} is a link to a folder, which was not copied"))) },
+        }
+    }
+    Ok(())
 }
 
 /// Removes a folder and everything in it. Links are removed, never followed.

@@ -1,4 +1,5 @@
 mod copied;
+mod offer;
 #[cfg(not(windows))]
 mod folders;
 #[cfg(not(windows))]
@@ -18,12 +19,15 @@ use tokio::runtime::Handle;
 use crate::{Event, Events, Framebuffer, framebuffer::Area, net::Dialer, tls};
 
 pub use copied::{Copied, Downloads, Left};
+pub use offer::{Offered, Offers};
 pub use ironrdp_input::{MouseButton, MousePosition, Operation as RdpOperation, Scancode, WheelRotations};
 
 pub struct RdpSession {
     pub screen: Arc<Mutex<Framebuffer>>,
     /// Downloads of files copied on the server, unless the clipboard is not shared.
     pub downloads: Option<Downloads>,
+    /// Puts files on the server's clipboard, under the same condition.
+    pub offers: Option<Offers>,
     /// Size of text and icons in percent, sent with the next change of size.
     pub scale: u32,
     keys: Database,
@@ -60,11 +64,12 @@ impl RdpSession {
             let to = link.clone();
             text::Factory::new(|| arboard::Clipboard::new().ok(), Arc::new(move |m| to.send(m, false))).map(|f| Box::new(f) as Box<dyn ironrdp_client::rdp::CliprdrBackendFactory + Send>)
         } else { None };
-        let mut downloads = None;
+        let (mut downloads, mut offers) = (None, None);
         if c.rdp.clipboard && c.rdp.clipboard_files {
-            let (d, mut factory) = Downloads::new(link, events.clone());
+            let o = Offers::new(link.clone(), events.clone());
+            let (d, mut factory) = Downloads::new(link, events.clone(), o.clone());
             factory.system = system;
-            (client, downloads) = (client.with_cliprdr_backend_factory(Box::new(factory)), Some(d));
+            (client, downloads, offers) = (client.with_cliprdr_backend_factory(Box::new(factory)), Some(d), Some(o));
         } else if let Some(s) = system { client = client.with_cliprdr_backend_factory(s) }
         if let Some(f) = shared_folders(c, &events) { client = client.with_rdpdr_backend_factory(f) }
         let screen = Arc::<Mutex<Framebuffer>>::default();
@@ -128,7 +133,7 @@ impl RdpSession {
             });
         });
         Ok(Self {
-            screen, input, downloads, scale: c.rdp.scale.clamp(100, 500), keys: Database::new(),
+            screen, input, downloads, offers, scale: c.rdp.scale.clamp(100, 500), keys: Database::new(),
             #[cfg(windows)]
             _clipboard: clipboard,
         })

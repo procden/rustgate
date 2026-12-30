@@ -1,13 +1,13 @@
 //! Files on a server, alone or beside the files of this computer.
 
-use std::{collections::{BTreeSet, HashMap, HashSet}, path::{Path, PathBuf}, sync::mpsc::{Receiver, channel}};
+use std::{collections::{BTreeSet, HashMap, HashSet}, path::{Path, PathBuf}, sync::{Arc, mpsc::{Receiver, channel}}};
 
 use egui::{Align, Key, Layout, RichText, Sense, TextEdit, Ui};
 use egui_extras::{Column, TableBuilder};
 use rustgate_core::{Connection, model::FileSettings};
 use rustgate_proto::files::{Answer, Command, Entry, FilesSession, Job, JobState, Kind, MAX_EDIT, Policy, Unfinished, above, join, list::{local_name, mode_text}};
 
-use crate::{complete::{Complete, Style}, files, sidebar::item, theme::{self, icon}};
+use crate::{complete::{Complete, Style}, files, sidebar::item, theme::{self, icon}, transfers};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Column_ { Name, Size, Modified, Mode }
@@ -21,9 +21,15 @@ enum Do {
     Copy, Edit(String), NewFolder, Rename(String), Delete, Mode(String), CopyPath(String), Find(String), StopFind,
     /// Files dragged over from the other side.
     Take(Vec<String>), SaveTo, Choose,
+    /// Copies the chosen files to another connection.
+    Send,
+    /// Files dragged over from another session.
+    Bring(Arc<Dragged>),
 }
 
 struct Pane {
+    /// The session it belongs to.
+    tab: u64,
     local: bool,
     path: String,
     /// What is typed in the path field.
@@ -43,8 +49,11 @@ struct Pane {
     error: Option<String>,
 }
 
-/// Names being dragged, and from which side.
-struct Dragged { local: bool, names: Vec<String> }
+/// Files being dragged: from which session and side, and their full paths with whether each is a folder.
+pub struct Dragged { pub tab: u64, pub local: bool, names: Vec<String>, pub items: Vec<(String, bool)> }
+
+/// What needs another session.
+pub enum Wish { Send(Vec<(String, bool)>), Take { from: u64, items: Vec<(String, bool)>, folder: String } }
 
 enum Wait { Home, KnowHome, Complete(String), List(String), Find, Change, Load(String), Check, Save }
 
@@ -69,11 +78,17 @@ pub struct Explorer {
     settings: FileSettings,
     /// Something to tell the user, and whether it is a problem.
     pub said: Vec<(bool, String)>,
+    pub wishes: Vec<Wish>,
 }
 
 impl Pane {
+    /// Whether what is dragged can be dropped here.
+    fn takes(&self, d: &Dragged) -> bool { if d.tab == self.tab { d.local != self.local } else { !self.local } }
+
+    fn drop(&self, d: Arc<Dragged>) -> Do { if d.tab == self.tab { Do::Take(d.names.clone()) } else { Do::Bring(d) } }
+
     fn new(local: bool, path: String) -> Self {
-        Self { local, typed: path.clone(), path, complete: Complete::default(), home: if local { files::home().display().to_string() } else { String::new() }, entries: vec![], sort: (Column_::Name, false), filter: String::new(), filtering: false, found: None, selected: BTreeSet::new(), last: None, busy: true, error: None }
+        Self { tab: 0, local, typed: path.clone(), path, complete: Complete::default(), home: if local { files::home().display().to_string() } else { String::new() }, entries: vec![], sort: (Column_::Name, false), filter: String::new(), filtering: false, found: None, selected: BTreeSet::new(), last: None, busy: true, error: None }
     }
 
     fn full(&self, name: &str) -> String {
@@ -188,13 +203,27 @@ impl Explorer {
         let start = c.files.remote_dir.trim().to_owned();
         let (mut waiting, mut remote) = (HashMap::new(), Pane::new(false, String::new()));
         if start.is_empty() { waiting.insert(s.send(Command::Home), Wait::Home); } else { remote.path.clone_from(&start); waiting.insert(s.send(Command::List(start.clone())), Wait::List(start)); waiting.insert(s.send(Command::Home), Wait::KnowHome); }
-        let mut me = Self { s, remote, local: None, waiting, listing: None, completing: None, dialog: None, asked: None, edit: None, finished: HashSet::new(), jobs_open: true, all: false, settings, said: vec![] };
+        let mut me = Self { s, remote, local: None, waiting, listing: None, completing: None, dialog: None, asked: None, edit: None, finished: HashSet::new(), jobs_open: true, all: false, settings, said: vec![], wishes: vec![] };
         if both {
             let dir = if !c.files.local_dir.is_empty() { c.files.local_dir.clone() } else if !me.settings.local_dir.is_empty() { me.settings.local_dir.clone() } else { files::home().display().to_string() };
             me.local = Some(Pane::new(true, dir));
         }
         me
     }
+
+    /// The folder on screen, once the server has shown one.
+    pub fn folder(&self) -> Option<&str> { Some(self.remote.path.as_str()).filter(|p| !p.is_empty()) }
+
+    /// Copies files for another part of the program. They do not appear in the list of transfers here.
+    pub fn copy_for(&mut self, upload: bool, from: String, to: String, policy: Option<Policy>) { self.s.copy(upload, from, to, policy); }
+
+    /// Deletes files that were moved elsewhere, if they still are what was copied.
+    pub fn remove_copied(&mut self, items: Vec<(String, bool)>, copied: (usize, u64)) { self.send(Command::RemoveCopied(items, copied), Wait::Change) }
+
+    pub fn session(&self) -> &FilesSession { &self.s }
+
+    /// Shows what is new, if this folder is on screen.
+    pub fn changed(&mut self, ctx: &egui::Context, folder: &str) { if self.remote.path.trim_end_matches('/') == folder.trim_end_matches('/') { self.refresh(ctx, false) } }
 
     pub fn copying(&self) -> usize { self.s.jobs().iter().filter(|j| j.active()).count() }
 
@@ -236,7 +265,8 @@ impl Explorer {
         if let Some(p) = path { self.go(ctx, local, p) }
     }
 
-    fn receive(&mut self, ctx: &egui::Context) {
+    /// Handles answers. Runs for hidden sessions too.
+    pub fn receive(&mut self, ctx: &egui::Context) {
         if let Some((path, r)) = self.listing.as_ref().and_then(|l| l.try_recv().ok()) {
             self.listing = None;
             if let Some(p) = &mut self.local { p.show(path, r) }
@@ -287,7 +317,7 @@ impl Explorer {
         let mut fresh = (false, false);
         for j in self.s.jobs() {
             if j.active() || matches!(j.state, JobState::Paused(_)) { self.finished.remove(&j.id); continue }
-            if !self.finished.insert(j.id) { continue }
+            if transfers::staged(j.here()) || !self.finished.insert(j.id) { continue }
             let folder = |p: &str| if j.upload { above(p).to_owned() } else { Path::new(p).parent().map(|p| p.display().to_string()).unwrap_or_default() };
             if j.upload && folder(&j.to) == self.remote.path { fresh.1 = true }
             if !j.upload && self.local.as_ref().is_some_and(|l| folder(&j.to) == l.path) { fresh.0 = true }
@@ -337,6 +367,12 @@ impl Explorer {
             Do::Copy => { let names = p.selected.iter().cloned().collect(); self.copy(local, names, None) }
             Do::Take(names) => self.copy(!local, names, None),
             Do::SaveTo => { let names = p.selected.iter().cloned().collect(); self.asked = Some((files::Dialog::open(ctx, files::Ask::Folder), Some(names))) }
+            Do::Send => {
+                let items: Vec<(String, bool)> = p.chosen().iter().map(|e| (p.full(&e.name), e.kind == Kind::Folder)).collect();
+                if !items.is_empty() { self.wishes.push(Wish::Send(items)) }
+            }
+            Do::Bring(d) => if d.local { let paths: Vec<PathBuf> = d.items.iter().map(|i| PathBuf::from(&i.0)).collect(); self.upload(&paths) }
+                else { let folder = p.path.clone(); self.wishes.push(Wish::Take { from: d.tab, items: d.items.clone(), folder }) },
             Do::Choose => self.asked = Some((files::Dialog::open(ctx, files::Ask::Files(&[])), None)),
             Do::Edit(n) => { let path = p.full(&n); self.send(Command::Read(path.clone()), Wait::Load(path)) }
             Do::NewFolder => self.dialog = Some(Dialog::NewFolder(local, String::new())),
@@ -352,11 +388,13 @@ impl Explorer {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, server: &str, settings: &FileSettings) {
+    pub fn ui(&mut self, ui: &mut Ui, tab: u64, server: &str, settings: &FileSettings) {
+        self.remote.tab = tab;
+        if let Some(l) = &mut self.local { l.tab = tab }
         if self.settings != *settings { self.settings = settings.clone() }
         let ctx = ui.ctx().clone();
         self.receive(&ctx);
-        let jobs = self.s.jobs();
+        let jobs: Vec<Job> = self.s.jobs().into_iter().filter(|j| !transfers::staged(j.here())).collect();
         if !jobs.is_empty() { self.jobs_ui(ui, &jobs) }
         let hidden = self.settings.show_hidden;
         let mut out: Vec<(bool, Do)> = vec![];
@@ -374,7 +412,9 @@ impl Explorer {
         }
         self.dialogs(&ctx);
         self.editor(&ctx);
-        if let Some(j) = jobs.iter().find(|j| matches!(j.state, JobState::Conflict(_))) { self.conflict(&ctx, j) }
+        if let Some(j) = jobs.iter().find(|j| matches!(j.state, JobState::Conflict(_))) {
+            match conflict(&ctx, j, if j.upload { "on the server" } else { "on this computer" }, &mut self.all) { Some(Some(p)) => self.s.decide(j.id, p, self.all), Some(None) => self.s.cancel(j.id), None => {} }
+        }
     }
 
     fn jobs_ui(&mut self, ui: &mut Ui, jobs: &[Job]) {
@@ -392,7 +432,7 @@ impl Explorer {
                         ui.add(egui::ProgressBar::new(done as f32 / total.max(1) as f32).desired_width(180.0).desired_height(6.0));
                     }
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| if active.len() + paused < jobs.len() && ui.button("Clear finished").clicked() { self.s.clear() });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| if active.len() + paused < jobs.len() && ui.button("Clear finished").clicked() { self.s.clear(&transfers::root()) });
             });
             if !self.jobs_open { return }
             egui::ScrollArea::vertical().max_height(132.0).auto_shrink([false, true]).show(ui, |ui| for j in jobs.iter().rev() {
@@ -405,29 +445,6 @@ impl Explorer {
             });
             ui.add_space(4.0);
         });
-    }
-
-    fn conflict(&mut self, ctx: &egui::Context, j: &Job) {
-        let JobState::Conflict(path) = &j.state else { return };
-        let mut answer = None;
-        let modal = theme::modal(ctx, "conflict").show(ctx, |ui| {
-            ui.set_width(460.0);
-            ui.heading("This file already exists");
-            ui.add(egui::Label::new(RichText::new(path).monospace()).wrap());
-            ui.weak(if j.upload { "on the server" } else { "on this computer" });
-            ui.add_space(6.0);
-            ui.checkbox(&mut self.all, "Do the same for all others");
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let replace = ui.add(theme::primary("Replace"));
-                if ui.memory(|m| m.focused().is_none()) { replace.request_focus() }
-                if replace.clicked() { answer = Some(Policy::Replace) }
-                if ui.button("Skip").clicked() { answer = Some(Policy::Skip) }
-                if ui.button("Resume").on_hover_text("Adds what is missing at the end, if the existing file is the first part of this one").clicked() { answer = Some(Policy::Resume) }
-                if ui.button("Keep both").clicked() { answer = Some(Policy::KeepBoth) }
-            });
-        });
-        match answer { Some(p) => self.s.decide(j.id, p, self.all), None if modal.should_close() => self.s.cancel(j.id), None => {} }
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
@@ -519,6 +536,30 @@ impl Explorer {
     }
 }
 
+/// Asks what to do about an existing file. Returns the answer once given; `None` in it cancels the copy.
+pub fn conflict(ctx: &egui::Context, j: &Job, place: &str, all: &mut bool) -> Option<Option<Policy>> {
+    let JobState::Conflict(path) = &j.state else { return None };
+    let mut answer = None;
+    let modal = theme::modal(ctx, "conflict").show(ctx, |ui| {
+        ui.set_width(460.0);
+        ui.heading("This file already exists");
+        ui.add(egui::Label::new(RichText::new(path).monospace()).wrap());
+        ui.weak(place);
+        ui.add_space(6.0);
+        ui.checkbox(all, "Do the same for all others");
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let replace = ui.add(theme::primary("Replace"));
+            if ui.memory(|m| m.focused().is_none()) { replace.request_focus() }
+            if replace.clicked() { answer = Some(Policy::Replace) }
+            if ui.button("Skip").clicked() { answer = Some(Policy::Skip) }
+            if ui.button("Resume").on_hover_text("Adds what is missing at the end, if the existing file is the first part of this one").clicked() { answer = Some(Policy::Resume) }
+            if ui.button("Keep both").clicked() { answer = Some(Policy::KeepBoth) }
+        });
+    });
+    match answer { Some(p) => Some(Some(p)), None if modal.should_close() => Some(None), None => None }
+}
+
 /// What a button of a transfer asks for.
 pub enum JobDo { Cancel, Pause, Continue }
 
@@ -550,7 +591,7 @@ pub fn job_row(ui: &mut Ui, j: &Job) -> Option<JobDo> {
     out
 }
 
-fn job_buttons(ui: &mut Ui, j: &Job) -> Option<JobDo> {
+pub fn job_buttons(ui: &mut Ui, j: &Job) -> Option<JobDo> {
     let mut out = None;
     if j.state == JobState::Done && !j.upload && theme::icon_button(ui, icon::FOLDER_OPEN, "Open the folder").clicked() { files::show(&j.to) }
     let paused = matches!(j.state, JobState::Paused(_));
@@ -564,7 +605,7 @@ fn job_buttons(ui: &mut Ui, j: &Job) -> Option<JobDo> {
     out
 }
 
-fn job_state(ui: &mut Ui, j: &Job) {
+pub fn job_state(ui: &mut Ui, j: &Job) {
     let many = if j.files.1 > 1 { format!("{} of {} files  ·  ", j.files.0, j.files.1) } else { String::new() };
     let skipped = if j.skipped > 0 { format!("  ·  {} skipped", j.skipped) } else { String::new() };
     match &j.state {
@@ -629,6 +670,7 @@ fn pane(ui: &mut Ui, p: &mut Pane, title: &str, picture: &str, hidden: bool, bot
             let r = if n > 0 { ui.add(theme::primary(format!("{g}  {t}"))) } else { ui.button(format!("{g}  {t}")) };
             if r.on_disabled_hover_text("Choose files first").clicked() { act(Do::Copy) }
         });
+        if !local && ui.add_enabled(n > 0, egui::Button::new(format!("{}  Send to…", icon::PAPER_PLANE_TILT))).on_hover_text("Copy or move to another open connection").on_disabled_hover_text("Choose files first").clicked() { act(Do::Send) }
         if !local && !both && files::supported() && ui.button(format!("{}  Upload…", icon::UPLOAD_SIMPLE)).clicked() { act(Do::Choose) }
         if n > 0 { ui.weak(format!("{n} selected{}", if size > 0 { format!(", {}", theme::bytes(size)) } else { String::new() })); } else { ui.weak(theme::count(p.entries.len(), "item", "items")); }
         if !local && n > 0 { ui.with_layout(Layout::right_to_left(Align::Center), |ui| if theme::icon_button(ui, icon::TRASH, "Delete (Del)").clicked() { act(Do::Delete) }); }
@@ -659,7 +701,7 @@ fn pane(ui: &mut Ui, p: &mut Pane, title: &str, picture: &str, hidden: bool, bot
         }
     }
     if list.clicked() { list.request_focus(); p.selected.clear() }
-    let over = list.dnd_hover_payload::<Dragged>().is_some_and(|d| d.local != local) || ui.rect_contains_pointer(area) && egui::DragAndDrop::payload::<Dragged>(ui.ctx()).is_some_and(|d| d.local != local);
+    let over = list.dnd_hover_payload::<Dragged>().is_some_and(|d| p.takes(&d)) || ui.rect_contains_pointer(area) && egui::DragAndDrop::payload::<Dragged>(ui.ctx()).is_some_and(|d| p.takes(&d));
     if rows.is_empty() && !p.busy && p.error.is_none() {
         let (t, h) = if !p.filter.is_empty() || p.found.is_some() { ("Nothing matches", "") } else { ("This folder is empty", if local { "" } else { "Drag files here to upload them" }) };
         theme::empty(ui, icon::FOLDER_OPEN, t, h);
@@ -706,9 +748,10 @@ fn pane(ui: &mut Ui, p: &mut Pane, title: &str, picture: &str, hidden: bool, bot
             if r.dragged() {
                 let names: Vec<String> = p.selected.iter().cloned().collect();
                 r.show_tooltip_text(if names.len() == 1 { names[0].clone() } else { format!("{} items", names.len()) });
-                r.dnd_set_drag_payload(Dragged { local, names });
+                let items = p.chosen().iter().map(|e| (p.full(&e.name), e.kind == Kind::Folder)).collect();
+                r.dnd_set_drag_payload(Dragged { tab: p.tab, local, names, items });
             }
-            if let Some(d) = r.dnd_release_payload::<Dragged>() && d.local != local { act(Do::Take(d.names.clone())) }
+            if let Some(d) = r.dnd_release_payload::<Dragged>() && p.takes(&d) { act(p.drop(d)) }
             if r.double_clicked() { open(p, e, both, &mut act) }
             r.context_menu(|ui| {
                 ui.set_width(220.0);
@@ -717,6 +760,7 @@ fn pane(ui: &mut Ui, p: &mut Pane, title: &str, picture: &str, hidden: bool, bot
                 if local { if item(ui, icon::UPLOAD_SIMPLE, "Upload") { act(Do::Copy) } } else {
                     if item(ui, icon::DOWNLOAD_SIMPLE, "Download") { act(Do::Copy) }
                     if files::supported() && item(ui, icon::DOWNLOAD_SIMPLE, "Download to…") { act(Do::SaveTo) }
+                    if item(ui, icon::PAPER_PLANE_TILT, "Send to another connection…") { act(Do::Send) }
                     if one && e.kind == Kind::File && e.size <= MAX_EDIT && item(ui, icon::NOTE_PENCIL, "Edit") { act(Do::Edit(e.name.clone())) }
                     ui.separator();
                     if one && item(ui, icon::PENCIL_SIMPLE, "Rename") { act(Do::Rename(e.name.clone())) }
@@ -727,7 +771,7 @@ fn pane(ui: &mut Ui, p: &mut Pane, title: &str, picture: &str, hidden: bool, bot
             });
         }));
     }
-    if let Some(d) = list.dnd_release_payload::<Dragged>() && d.local != local { act(Do::Take(d.names.clone())) }
+    if let Some(d) = list.dnd_release_payload::<Dragged>() && p.takes(&d) { act(p.drop(d)) }
     if over {
         let layer = ui.painter();
         layer.rect_filled(area, 8.0, theme::ACCENT.gamma_multiply(0.10));

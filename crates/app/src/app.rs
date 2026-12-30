@@ -6,7 +6,7 @@ use tokio::runtime::Runtime;
 
 use crate::{
     clipboard::Clipboard, editor::{self, Bulk, Editor, Known, LoginEditor, Outcome}, home::Home, launch, palette::{Chosen, Command, Palette}, session::{Look, Place, Request, State, Tab}, settings::{Out, Page, SettingsPage},
-    sidebar::{Action, Sidebar, item}, split::{self, MOST, Shape, Side, Split}, theme::{self, icon}, toast::Toasts, tools::{Checks, Tools}, window::{Shared, Window},
+    sidebar::{Action, Sidebar, item}, split::{self, MOST, Shape, Side, Split}, theme::{self, icon}, toast::Toasts, tools::{Checks, Tools}, transfers::{Order, Send, Side as End, Target, Transfers}, window::{Shared, Window},
 };
 
 /// An open connection, in a tab of the main window or in a window of its own.
@@ -63,6 +63,9 @@ pub struct App {
     visits: Vec<Visit>,
     reopened: bool,
     toasts: Toasts,
+    transfers: Transfers,
+    /// Asks where files of a session should go.
+    send: Option<Send>,
     undo: Option<Before>,
     clipboard: Clipboard,
 }
@@ -77,7 +80,7 @@ impl App {
         Ok(Self {
             rt, path, vault: None, password: Secret::default(), repeat: Secret::default(), error: None, slots: vec![], active: None, splits: vec![], panes: vec![], fronted: None, full: false, shared: Arc::default(),
             sidebar: Sidebar::default(), hide_sidebar: false, home: Home::default(), settings: None, palette: None, tools: Tools::default(), checks: Checks::default(),
-            editor: None, bulk: None, login: None, remove: None, folder: None, ask: None, quit: false, visits: vec![], reopened: false, toasts: Toasts::default(), undo: None, clipboard: Clipboard::default(),
+            editor: None, bulk: None, login: None, remove: None, folder: None, ask: None, quit: false, visits: vec![], reopened: false, toasts: Toasts::default(), transfers: Transfers::default(), send: None, undo: None, clipboard: Clipboard::default(),
         })
     }
 
@@ -160,7 +163,7 @@ impl App {
         if self.full { self.set_full(ctx, false) }
         (self.vault, self.settings, self.palette, self.editor, self.bulk) = (None, None, None, None, None);
         (self.login, self.remove, self.folder, self.undo, self.error) = (None, None, None, None, None);
-        (self.password, self.repeat) = Default::default();
+        (self.password, self.repeat, self.send) = Default::default();
         self.sidebar.clear();
         (self.home, self.tools, self.checks) = Default::default();
         self.toasts.clear();
@@ -185,6 +188,7 @@ impl App {
             self.dialogs(&ctx);
         }
         self.ask_ui(&ctx);
+        self.transfers.tick(&mut self.toasts);
         if self.toasts.ui(&ctx) && let Some(b) = self.undo.take() {
             if let Some(v) = &mut self.vault { (v.db.connections, v.db.logins, v.db.folders, v.db.trash) = (b.connections, b.logins, b.folders, b.trash) }
             self.save();
@@ -251,6 +255,14 @@ impl App {
             Request::Attach => self.attach(ctx, id),
             Request::Alone => { let rest = self.group(id).into_iter().find(|t| *t != id); self.alone(id); if self.active == Some(id) { self.active = rest } }
             Request::Duplicate => { self.duplicate(ctx, id); }
+            Request::Send(what) => {
+                if self.slots[i].window.is_some() { Self::raise(ctx, ViewportId::ROOT) }
+                if let Some(from) = self.end(id) { self.send = Some(Send::new(from, what)) }
+            }
+            Request::Take { from, what, folder } => if let (Some(a), Some(b)) = (self.end(from), self.end(id)) {
+                let desktop = self.slots[i].tab().c.protocol == Protocol::Rdp;
+                self.transfer(ctx, Order { what, from: a, to: b, desktop, folder, remove: false, look: self.look() });
+            },
             Request::Keep => { let c = self.slots[i].tab().c.clone(); self.keep_display(&c) }
             Request::Check => {
                 let host = self.slots[i].tab().c.host.clone();
@@ -274,6 +286,25 @@ impl App {
                 self.remember_visits();
             }
         }
+    }
+
+    /// A session as one side of a transfer.
+    fn end(&self, id: u64) -> Option<End> { self.slot(id).map(|s| End { id, name: s.tab().c.display_name().to_owned(), tab: Arc::downgrade(&s.tab) }) }
+
+    fn transfer(&mut self, ctx: &egui::Context, o: Order) {
+        if let Err(e) = self.transfers.start(ctx, o) { self.toasts.error(format!("The files cannot pass through this computer: {e}")) }
+    }
+
+    fn send_dialog(&mut self, ctx: &egui::Context) {
+        let Some(from) = self.send.as_ref().map(|s| s.from.id) else { return };
+        let targets: Vec<Target> = self.slots.iter().filter(|s| s.id != from).filter_map(|s| {
+            let (protocol, end) = { let t = s.tab(); (t.c.protocol, t.end_of_transfer()?) };
+            Some(Target { side: self.end(s.id)?, protocol, end })
+        }).collect();
+        let look = self.look();
+        let Some(answer) = self.send.as_mut().and_then(|s| s.ui(ctx, &targets, &look)) else { return };
+        self.send = None;
+        if let Some(o) = answer { self.transfer(ctx, o) }
     }
 
     /// Writes finished visits to the history, once the vault is open.
@@ -459,16 +490,16 @@ impl App {
 
     /// Files dropped on the window go to the server on screen, or to the import.
     fn dropped(&mut self, ctx: &egui::Context) {
-        let upload = self.settings.is_none() && self.shown().is_some_and(|s| s.tab().takes_files());
+        let upload = if self.settings.is_none() { self.shown().and_then(|s| s.tab().takes_files()) } else { None };
         let files: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if !files.is_empty() {
-            if upload { if let Some(s) = self.shown() { s.tab().drop_files(&files); } }
+            if upload.is_some() { if let Some(s) = self.shown() { s.tab().drop_files(&files); } }
             else {
                 self.open_settings(Page::Import);
                 if let (Some(s), Some(v)) = (&mut self.settings, &self.vault) { s.import.load(&files, &v.db.connections) }
             }
         }
-        if ctx.input(|i| !i.raw.hovered_files.is_empty()) { drop_hint(ctx, if upload { "Drop to upload" } else { "Drop to import" }) }
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) { drop_hint(ctx, upload.unwrap_or("Drop to import")) }
     }
 
     fn open_settings(&mut self, page: Page) {
@@ -687,6 +718,12 @@ impl App {
         }
         let fill = ui.visuals().panel_fill;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(fill)).show(ui, |ui| self.central(ui));
+        let visible: Vec<u64> = if self.active.is_some() { self.panes.iter().map(|p| p.0).collect() } else { vec![] };
+        let area = ui.max_rect();
+        let area = if self.full { area } else { area.with_min_y(area.top() + 82.0) };
+        if let Some(id) = self.transfers.ui(&ctx, area, &visible) {
+            match self.slot(id).map(|s| s.window.as_ref().map(|w| w.id)) { Some(Some(w)) => Self::raise(&ctx, w), Some(None) => self.active = Some(id), None => {} }
+        }
     }
 
     /// Ids of the connections that are open somewhere.
@@ -729,6 +766,10 @@ impl App {
                         }
                         if group.len() > 1 && item(ui, icon::SQUARE, "One at a time") { act = Some(Do::Apart(id)) }
                     }).response.on_hover_text("Show sessions side by side");
+                }
+                if !self.transfers.is_empty() {
+                    let n = self.transfers.running();
+                    if theme::toggle(ui, self.transfers.open, icon::PAPER_PLANE_TILT, &if n > 0 { n.to_string() } else { String::new() }, "Files on their way between connections").clicked() { self.transfers.open = !self.transfers.open }
                 }
                 if theme::icon_button(ui, icon::MAGNIFYING_GLASS, "Search everything (press /, or Ctrl+Shift+K in a session)").clicked() { self.palette = Some(Palette::default()) }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -862,6 +903,7 @@ impl App {
 
     fn dialogs(&mut self, ctx: &egui::Context) {
         if self.palette.is_some() { self.palette_ui(ctx) }
+        if self.send.is_some() { self.send_dialog(ctx) } else if ctx.memory(|m| m.top_modal_layer().is_none()) || self.transfers.asking { self.transfers.questions(ctx) }
         if self.editor.is_some() { self.editor_ui(ctx) }
         if let Some(b) = &mut self.bulk && let Some(yes) = b.ui(ctx) && let Some(b) = self.bulk.take() && yes {
             self.change(Some(format!("{} changed", theme::count(b.ids.len(), "connection", "connections"))), |db| for c in db.connections.iter_mut().filter(|c| b.ids.contains(&c.id)) { b.apply(c) });
@@ -1107,6 +1149,7 @@ impl App {
             let out = std::mem::take(&mut t.out);
             for r in out { if let Request::Ended(seconds, error) = r { self.visits.push(visit(&t, seconds, error)) } }
         }
+        self.transfers.end();
         self.remember_visits();
         self.clipboard.clear();
     }

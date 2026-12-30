@@ -3,18 +3,26 @@
 
 use egui::{Align, Layout, RichText, Ui, vec2};
 use rustgate_core::model::FileSettings;
-use rustgate_proto::{files::JobState, rdp::Downloads};
+use rustgate_proto::{files::JobState, rdp::RdpSession};
 
-use crate::{explorer::{JobDo, downloads, job_row}, files, theme::{self, icon}};
+use crate::{explorer::{JobDo, downloads, job_row}, files, theme::{self, icon}, transfers};
+
+/// What a button of the card asks the session for.
+pub enum CardDo { Send, Paste }
 
 /// How the card is shown.
 #[derive(Default)]
-pub struct Card { closed: bool, jobs: usize }
+pub struct Card { closed: bool, jobs: usize, /** An offer whose card was closed. */ unseen: u64 }
 
 impl Card {
-    pub fn ui(&mut self, ui: &Ui, d: &Downloads, settings: &FileSettings) {
-        let s = d.shown();
-        if !s.offered && s.error.is_none() && s.jobs.is_empty() { return }
+    pub fn ui(&mut self, ui: &Ui, session: &RdpSession, settings: &FileSettings) -> Option<CardDo> {
+        let d = session.downloads.as_ref()?;
+        let mut s = d.shown();
+        s.jobs.retain(|j| !transfers::staged(j.here()));
+        let ready = session.offers.as_ref().and_then(|o| o.current()).filter(|o| !o.done && o.id != self.unseen);
+        if ready.is_some() { self.closed = false }
+        if !s.offered && s.error.is_none() && s.jobs.is_empty() && ready.is_none() { return None }
+        let mut out = None;
         // Something new is worth opening it for.
         if s.offered || s.jobs.len() > self.jobs { self.closed = false }
         self.jobs = s.jobs.len();
@@ -31,6 +39,21 @@ impl Card {
                     return;
                 }
                 ui.set_width(width);
+                if let Some(o) = &ready {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(icon::PAPER_PLANE_TILT).size(20.0).color(theme::ACCENT));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if theme::icon_button(ui, icon::X, "Hide this. The files can still be pasted").clicked() { self.unseen = o.id }
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(RichText::new(if o.sent > 0 { format!("Pasting {}", o.name) } else { format!("{} can be pasted here", o.name) }).strong()).truncate()));
+                        });
+                    });
+                    if o.sent > 0 { ui.horizontal(|ui| { ui.add(egui::ProgressBar::new(o.sent as f32 / o.total.max(1) as f32).desired_width(width * 0.5).desired_height(6.0)); ui.weak(format!("{} of {}", theme::bytes(o.sent), theme::bytes(o.total))); }); }
+                    else {
+                        ui.add(egui::Label::new(RichText::new(format!("{}, {}. Open the folder on the server and press Ctrl+V there.", theme::count(o.files, "file", "files"), theme::bytes(o.total))).weak()).wrap());
+                        if ui.add(theme::primary("Paste now")).on_hover_text("Presses Ctrl+V. The folder must be the window in front on the server").clicked() { out = Some(CardDo::Paste) }
+                    }
+                    if s.offered || s.error.is_some() || !s.jobs.is_empty() { ui.separator(); }
+                }
                 if let Some(e) = &s.error {
                     ui.horizontal_top(|ui| {
                         ui.add_sized([width - 40.0, 0.0], egui::Label::new(RichText::new(e).color(theme::danger(ui))).wrap());
@@ -52,6 +75,7 @@ impl Card {
                             let clicked = ui.add_enabled(!s.asking, egui::Button::new("Download to…")).clicked();
                             if let Some(p) = files::folder_by(ui, clicked) { d.download(p) }
                         }
+                        if ui.add_enabled(!s.asking, egui::Button::new(format!("{}  Send to…", icon::PAPER_PLANE_TILT))).on_hover_text("Copy them to another open connection").clicked() { out = Some(CardDo::Send) }
                     });
                 }
                 if s.jobs.is_empty() { return }
@@ -61,10 +85,10 @@ impl Card {
                     if rate > 0.0 { ui.weak(format!("{}/s", theme::bytes(rate as u64))); }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let ended = s.jobs.iter().any(|j| !j.active() && !matches!(j.state, JobState::Paused(_)));
-                        if active.is_empty() && s.jobs.iter().all(|j| !matches!(j.state, JobState::Paused(_))) { if theme::icon_button(ui, icon::X, "Close").clicked() { d.clear() } }
+                        if active.is_empty() && s.jobs.iter().all(|j| !matches!(j.state, JobState::Paused(_))) { if theme::icon_button(ui, icon::X, "Close").clicked() { d.clear(&transfers::root()) } }
                         else {
                             if theme::icon_button(ui, icon::MINUS, "Make this smaller").clicked() { self.closed = true }
-                            if ended && ui.button("Clear finished").clicked() { d.clear() }
+                            if ended && ui.button("Clear finished").clicked() { d.clear(&transfers::root()) }
                         }
                     });
                 });
@@ -78,5 +102,6 @@ impl Card {
                 });
             });
         });
+        out
     }
 }
