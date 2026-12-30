@@ -1,0 +1,12 @@
+RustGate
+Copyright 2026 RustGate contributors
+
+The WinBox protocol support is an own implementation that follows research published by:
+- Margin Research, https://github.com/MarginResearch/mikrotik_authentication (Apache License 2.0)
+- Tenable, https://github.com/tenable/routeros (BSD 3-Clause License)
+
+The licenses of all libraries in the program are in THIRD-PARTY-LICENSES.txt, which comes with
+every release and is made by build/licenses.py.
+
+RustGate is not affiliated with or endorsed by Microsoft, MikroTik, Devolutions, mRemoteNG or any
+other maker of a product named here. All names belong to their owners.

@@ -1,0 +1,57 @@
+[package]
+name = "rustgate-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+rustgate-core = { path = "../core" }
+aes = "0.9"
+alacritty_terminal = "0.26"
+anyhow = "1"
+cbc = "0.2"
+curve25519-dalek = "5"
+fiat-crypto = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+getrandom = "0.4"
+hmac = "0.12"
+ironrdp-client = { version = "0.3", default-features = false, features = ["rustls", "gateway", "clipboard", "rdpdr"] }
+ironrdp-cliprdr = "0.10"
+ironrdp-core = "0.3"
+ironrdp-input = "0.10"
+encoding_rs = "0.8"
+ironrdp-rdpdr-native = "0.10"
+ironrdp-pdu = "0.12"
+ironrdp-tls = { version = "0.3", default-features = false, features = ["rustls"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-native-certs = "0.8"
+russh = { version = "0.67", default-features = false, features = ["aws-lc-rs", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "cipher-aes-cbc", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption"] }
+russh-sftp = "4"
+smallvec = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+subtle = "2"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "sync", "time", "io-util", "fs", "process"] }
+tokio-rustls = { version = "0.26", default-features = false }
+vnc-rs = "0.6"
+zeroize = "1.9"
+
+[target.'cfg(windows)'.dependencies]
+ironrdp-client = { version = "0.3", default-features = false, features = ["sound"] }
+ironrdp-cliprdr-native = "0.10"
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_LibraryLoader"] }
+
+[dev-dependencies]
+async-trait = "0.1"
+# Default features would add QOI codecs to the shared PDU crate, which the client then offers but cannot decode.
+ironrdp-server = { version = "0.15", default-features = false, features = ["helper", "rayon", "rustls-aws-lc-rs"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+rand = "0.10"
+ironrdp-rdpdr = "0.10"
+ironrdp-displaycontrol = "0.12"
+tempfile = "3"

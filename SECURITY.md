@@ -1,0 +1,22 @@
+# Security
+
+## Reporting a problem
+
+Please do not open a public issue for a security problem. Use **Security**, **Report a vulnerability** on the project's GitHub page. Say which version you use, what happens and how to repeat it.
+
+Never include real passwords, vault files, private keys or addresses of your servers.
+
+Only the newest release gets fixes.
+
+## What RustGate protects
+
+- The vault file against someone who has a copy of it but not the master password.
+- Passwords against a server that is not the one you approved before.
+- Your computer against a remote server: file names, terminal output and clipboard content are treated as hostile.
+
+## What it does not protect
+
+- Against malicious programs that run under your Windows account while RustGate is unlocked.
+- VNC, Telnet and plain FTP connections, which are not encrypted. RustGate says so in the session.
+
+There has been no independent security audit.
