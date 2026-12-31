@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/proto", "crates/app"]
+members = ["crates/core", "crates/courier", "crates/proto", "crates/app"]
 
 [workspace.package]
 version = "0.6.0"
@@ -29,9 +29,21 @@ opt-level = 3
 [profile.dev.package.sha2]
 opt-level = 3
 
+# Every byte is copied and compared here.
+[profile.dev.package.blake3]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "thin"
 codegen-units = 4
 strip = true
 panic = "unwind"
+
+# The helper goes along inside RustGate and is sent to servers, so it is kept small.
+[profile.courier]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
