@@ -7,7 +7,7 @@ use rustgate_core::{Connection, Protocol, Secret, model::{AgentSettings, FileSet
 use rustgate_proto::{agents::{Agent, Agents}, Event, Events, Identity, Prompt, files::{FilesSession, Options, Unfinished}, rdp::{Left, RdpOperation, RdpSession, Scancode}, routeros::RouterSession, ssh::SshSession, telnet::TelnetSession, terminal::{Console, Shell, Size}, vnc::VncSession};
 use tokio::runtime::Handle;
 
-use crate::{downloads::Card, explorer::Explorer, keys, router::RouterView, screen::{FULL_SCREEN, ScreenView}, sidebar::item, term::TermView, theme::{self, icon}, transfers::What};
+use crate::{agents::Start, changes::ChangesView, downloads::Card, explorer::Explorer, keys, router::RouterView, screen::{FULL_SCREEN, ScreenView}, sidebar::item, term::TermView, theme::{self, icon}, transfers::What};
 
 mod bridge;
 mod menus;
@@ -28,9 +28,11 @@ pub struct Look {
     pub locked: bool,
 }
 
+type Pictures = Arc<Mutex<Vec<Result<String, String>>>>;
+
 /// Terminal and files over one SSH connection.
 struct Ssh { s: Arc<SshSession>, /// Watched from when they are first shown until the tab ends, so that there is news of them while they are hidden.
-    agents: Option<Agents>, agents_on: bool, /** Whether the question about the usage of Claude is on screen. */ asking: bool, rt: Handle, terminal: Option<(Console, TermView)>, files: Option<Box<Explorer>>, terminal_on: bool, files_on: bool, /** The files are only there for the editor. */ editing: bool }
+    agents: Option<Agents>, agents_on: bool, /** Whether the question about the usage of Claude is on screen. */ asking: bool, start: Option<Start>, changes: Option<ChangesView>, /** Pictures on their way to the server, and where they are once they arrive. */ pictures: Pictures, rt: Handle, terminal: Option<(Console, TermView)>, files: Option<Box<Explorer>>, terminal_on: bool, files_on: bool, /** The files are only there for the editor. */ editing: bool }
 
 enum Session {
     Ssh(Box<Ssh>),
@@ -38,7 +40,7 @@ enum Session {
     Vnc(VncSession, Box<ScreenView>),
     Router(RouterSession, Box<RouterView>),
     Files(Box<Explorer>),
-    Telnet(TelnetSession, TermView),
+    Telnet(TelnetSession, Box<TermView>),
 }
 
 pub enum State { Connecting(String), Connected, Closed(Option<String>) }
@@ -183,7 +185,7 @@ impl Tab {
             Protocol::Ssh | Protocol::Sftp => {
                 let files = c.protocol == Protocol::Sftp;
                 let s = Arc::new(SshSession::open(rt, c, trust, events));
-                let mut x = Ssh { s, agents: None, agents_on: false, asking: false, rt: rt.clone(), terminal: None, files: None, terminal_on: !files, files_on: files, editing: false };
+                let mut x = Ssh { s, agents: None, agents_on: false, asking: false, start: None, changes: None, pictures: Arc::default(), rt: rt.clone(), terminal: None, files: None, terminal_on: !files, files_on: files, editing: false };
                 // The files come back too if they were being copied.
                 if !self.left.is_empty() { x.files_on = true }
                 if self.run.is_some() { (x.terminal_on, x.files_on) = (true, false) }
@@ -196,7 +198,7 @@ impl Tab {
                 f.resume(std::mem::take(&mut self.left));
                 Session::Files(Box::new(f))
             }
-            Protocol::Telnet => Session::Telnet(TelnetSession::open(rt, c, trust, SIZE, events), TermView::new()),
+            Protocol::Telnet => Session::Telnet(TelnetSession::open(rt, c, trust, SIZE, events), Box::new(TermView::new())),
             Protocol::Vnc => {
                 let view_only = c.vnc.view_only;
                 let mut view = ScreenView::default();
@@ -269,9 +271,7 @@ impl Tab {
         self.watch_offer();
         if let Some(found) = self.choosing.as_ref().and_then(|d| d.done()) { self.choosing = None; self.offer_own(&found) }
         if let Some(Session::Ssh(x)) = &mut self.session && let Some(f) = &mut x.files { self.out.extend(f.said.drain(..).map(|(bad, t)| Request::Say(bad, t))) }
-        if let Some(Session::Ssh(x)) = &mut self.session && self.c.protocol == Protocol::Ssh {
-            if look.agents.any() && matches!(self.state, State::Connected) { x.watch(ctx, &self.window) }
-        }
+        if let Some(Session::Ssh(x)) = &mut self.session && self.c.protocol == Protocol::Ssh && look.agents.any() && matches!(self.state, State::Connected) { x.watch(ctx, &self.window) }
         if let Some(Session::Ssh(x)) = &self.session && let Some(a) = &x.agents {
             let news = std::mem::take(&mut a.view().news);
             self.out.extend(news.into_iter().map(Request::News));
@@ -349,7 +349,7 @@ impl Tab {
     fn terminal(&mut self) -> Option<(&Shell, &mut TermView)> {
         match &mut self.session {
             Some(Session::Ssh(x)) if x.terminal_on => x.terminal.as_mut().map(|(c, v)| (&c.shell, v)),
-            Some(Session::Telnet(s, v)) => Some((&s.console.shell, v)),
+            Some(Session::Telnet(s, v)) => Some((&s.console.shell, &mut **v)),
             Some(Session::Router(_, v)) => v.terminal(),
             _ => None,
         }
@@ -419,13 +419,24 @@ impl Tab {
                         Some(crate::agents::Do::Open { name, command }) => self.out.push(Request::Run { name, command }),
                         Some(crate::agents::Do::Look) => { x.terminal_on = true; x.open(&self.c, look); if let Some((_, v)) = &mut x.terminal { v.focus() } }
                         Some(crate::agents::Do::Ask) => x.asking = true,
+                        Some(crate::agents::Do::Start) => x.start = Some(Start::new(x.terminal.as_ref().and_then(|(t, v)| v.folder(&t.shell)))),
+                        Some(crate::agents::Do::Changes { name, folder }) => x.changes = Some(ChangesView::open(name, folder, &x.rt, ui.ctx(), x.s.access())),
                         Some(crate::agents::Do::Tell(s)) => self.out.push(Request::Tell(s)),
                         None => {}
                     }
                 }
-                if x.asking && let Some(a) = &x.agents {
-                    if let Some(yes) = crate::agents::ask(ui.ctx(), &self.c.display_name()) { x.asking = false; if yes { a.meter(true) } }
+                if x.asking && let Some(a) = &x.agents && let Some(yes) = crate::agents::ask(ui.ctx(), self.c.display_name()) { x.asking = false; if yes { a.meter(true) } }
+                if let Some(s) = &mut x.start && let Some(a) = &x.agents {
+                    let (open, what) = s.ui(ui.ctx(), a);
+                    if let Some(crate::agents::Do::Open { name, command }) = what { self.out.push(Request::Run { name, command }) }
+                    if !open { x.start = None }
                 }
+                if let Some(c) = &mut x.changes {
+                    let (open, edit) = c.ui(ui.ctx(), &x.rt, || x.s.access());
+                    if !open { x.changes = None }
+                    if edit.is_some() { x.terminal_on = true; x.open(&self.c, look); if let Some((_, v)) = &mut x.terminal { v.open = edit } }
+                }
+                self.out.extend(x.pictures(ui.ctx()));
                 x.ui(ui, self.id, &self.c, look);
             }
             Some(Session::Telnet(s, v)) => { let (o, size) = terminal_look(&self.c, look); v.ui(ui, &s.console, &o, size) }
@@ -677,6 +688,26 @@ impl Tab {
 
 impl Ssh {
     /// Starts whatever is switched on and not running yet.
+    /// Sends the pictures that were pasted, and types where they are once they have arrived.
+    fn pictures(&mut self, ctx: &egui::Context) -> Vec<Request> {
+        let Some((t, v)) = &mut self.terminal else { return vec![] };
+        let mut out = vec![];
+        if let Some(p) = v.picture.take_sent() {
+            let (access, to, ctx) = (self.s.access(), self.pictures.clone(), ctx.clone());
+            self.rt.spawn(async move {
+                let work = async { rustgate_proto::work::save_picture(access, &tokio::task::spawn_blocking(move || crate::picture::png(&p)).await??).await };
+                let r = work.await.map_err(|e: anyhow::Error| format!("{e:#}"));
+                to.lock().expect("lock").push(r);
+                ctx.request_repaint();
+            });
+            out.push(Request::Say(false, "Sending the picture".into()));
+        }
+        for r in self.pictures.lock().expect("lock").drain(..) {
+            match r { Ok(path) => v.insert_path(&t.shell, &path), Err(e) => out.push(Request::Say(true, format!("The picture was not sent: {e}"))) }
+        }
+        out
+    }
+
     /// Begins to watch the agents on this server.
     fn watch(&mut self, ctx: &egui::Context, window: &Arc<Mutex<ViewportId>>) {
         if self.agents.is_some() { return }

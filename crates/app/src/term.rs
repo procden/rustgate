@@ -13,7 +13,7 @@ use egui::{Align2, Color32, Event, FontId, Key, Pos2, Rect, Sense, Ui, Vec2, vec
 use rustgate_core::model::{Cursor, TerminalSettings};
 use rustgate_proto::terminal::{Replies, Shell, Size};
 
-use crate::{bidi::{self, Order}, compose::{self, Compose, Done, Prompt}, fonts, keys, scrollbar::{self, Bar, Marks, Range, Went}, sidebar::item, theme::{self, icon}};
+use crate::{picture::Picture, bidi::{self, Order}, compose::{self, Compose, Done, Prompt}, fonts, keys, scrollbar::{self, Bar, Marks, Range, Went}, sidebar::item, theme::{self, icon}};
 
 /// Background, text, and the sixteen colours programs choose from.
 pub struct Scheme { pub name: &'static str, pub bg: u32, pub fg: u32, select: u32, base: [u32; 16] }
@@ -111,6 +111,7 @@ pub struct TermView {
     find: Option<Find>,
     /// Text waiting for a yes, because it has several lines.
     paste: Option<String>,
+    pub picture: Picture,
     options: Option<TerminalSettings>,
     focus: bool,
     had_focus: bool,
@@ -142,7 +143,7 @@ pub struct TermView {
 
 impl TermView {
     pub fn new() -> Self {
-        Self { zoom: None, pinch: 0.0, size: Size { cols: 80, rows: 24 }, wheel: 0.0, button: None, find: None, paste: None, options: None, focus: true, had_focus: false, rtl: true, align: false, selecting: false, moved: false, click: (0.0, Pos2::ZERO, 0), pull: 0.0, told: Point::default(), hint: 0.0, bar: Bar::default(), down: Rect::NOTHING, prompt: None, compose: None, files: false, open: None }
+        Self { zoom: None, pinch: 0.0, size: Size { cols: 80, rows: 24 }, wheel: 0.0, button: None, find: None, paste: None, picture: Picture::default(), options: None, focus: true, had_focus: false, rtl: true, align: false, selecting: false, moved: false, click: (0.0, Pos2::ZERO, 0), pull: 0.0, told: Point::default(), hint: 0.0, bar: Bar::default(), down: Rect::NOTHING, prompt: None, compose: None, files: false, open: None }
     }
 
     /// Opens a text editor for what is typed and not sent yet.
@@ -204,6 +205,7 @@ impl TermView {
         }
         self.scroll(ui, s, colors, rect, side);
         self.paste_dialog(ui, s);
+        if self.picture.ui(ui.ctx()) { self.focus = true }
         if let Some(c) = &mut self.compose && let Some(done) = c.ui(ui, all, font_size.clamp(13.0, 22.0), s, self.prompt.as_ref()) {
             if let Done::Send(bytes, run) = done {
                 // What is put back begins where the old text did.
@@ -309,6 +311,15 @@ impl TermView {
         Self::send(s, keys::paste(text, bracketed));
     }
 
+    /// Types where a file is, for a program that reads it.
+    pub fn insert_path(&mut self, s: &Shell, path: &str) {
+        let plain = path.chars().all(|c| c.is_alphanumeric() || "/._-".contains(c));
+        let text = if plain { format!("{path} ") } else { format!("'{}' ", path.replace('\'', r"'\''")) };
+        self.typing(&s.terminal.lock().expect("lock").term, text.as_bytes());
+        Self::insert(s, &text);
+        self.focus = true;
+    }
+
     fn paste_dialog(&mut self, ui: &Ui, s: &Shell) {
         let Some(text) = &self.paste else { return };
         let (mut yes, mut no) = (false, false);
@@ -383,6 +394,8 @@ impl TermView {
                     None => vec![3],
                 },
                 Event::Cut => vec![0x18],
+                // Only where it can be put on the server.
+                Event::PasteImage(p) if self.files => { self.picture.pasted(p); continue }
                 Event::Paste(text) => {
                     if o.warn_multiline_paste && text.trim_end().contains(['\n', '\r']) { self.paste = Some(text); continue }
                     keys::paste(&text, mode.contains(TermMode::BRACKETED_PASTE))
@@ -390,6 +403,12 @@ impl TermView {
                 Event::Text(text) if !modifiers.alt || modifiers.ctrl => text.into_bytes(),
                 Event::Key { key, pressed: true, modifiers: m, .. } => {
                     if m.ctrl && !m.alt && let Some(z) = match key { Key::Plus | Key::Equals => Some(Zoom::Step(1)), Key::Minus if !m.shift => Some(Zoom::Step(-1)), Key::Num0 => Some(Zoom::Reset), _ => None } { self.zoom = Some(z); continue }
+                    // As in the terminals of Linux and Windows. Without this, V would tell the shell to take the next key as it is.
+                    if m.ctrl && m.shift && !m.alt && matches!(key, Key::C | Key::V) {
+                        if key == Key::V { ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste) }
+                        else if let Some(text) = t.term.selection_to_string().filter(|t| !t.is_empty()) { ui.ctx().copy_text(text) }
+                        continue;
+                    }
                     if m.shift && matches!(key, Key::PageUp | Key::PageDown) {
                         t.term.scroll_display(if key == Key::PageUp { Scroll::PageUp } else { Scroll::PageDown });
                         continue;

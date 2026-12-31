@@ -21,6 +21,7 @@ pub mod tls;
 pub mod tools;
 pub mod vnc;
 pub mod winbox;
+pub mod work;
 
 use std::sync::{Arc, mpsc};
 

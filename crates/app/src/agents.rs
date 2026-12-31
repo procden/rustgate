@@ -2,7 +2,7 @@
 
 use egui::{Color32, RichText, Ui, vec2};
 use rustgate_core::model::AgentSettings;
-use rustgate_proto::{agents::{Agent, Agents, Kind, Place, State}, meter::{Account, Limit, Told}};
+use rustgate_proto::{agents::{Agent, Agents, Kind, Place, State}, meter::{Account, Limit, Told}, work::{self, Keep}};
 
 use crate::theme::{self, icon};
 
@@ -13,6 +13,10 @@ pub enum Do {
     Open { name: String, command: String },
     /// Asks whether Claude Code may tell its limits.
     Ask,
+    /// Asks what to start.
+    Start,
+    /// Shows what was changed in a folder.
+    Changes { name: String, folder: String },
     /// What to tell the user about from now on.
     Tell(AgentSettings),
 }
@@ -158,6 +162,61 @@ pub fn ask(ctx: &egui::Context, server: &str) -> Option<bool> {
     out
 }
 
+/// What to start, and where.
+pub struct Start { kind: Option<Kind>, folder: String, keep: bool }
+
+impl Start {
+    pub fn new(folder: Option<String>) -> Self { Self { kind: None, folder: folder.unwrap_or_else(|| "~".into()), keep: true } }
+
+    /// Returns whether it stays open, and what to do.
+    pub fn ui(&mut self, ctx: &egui::Context, agents: &Agents) -> (bool, Option<Do>) {
+        let (mut open, mut out) = (true, None);
+        let v = agents.view().clone();
+        if self.kind.is_none() { self.kind = v.installed.first().copied() }
+        let modal = theme::modal(ctx, "start agent").show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.label(RichText::new("Start an agent").size(18.0).strong());
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| for k in &v.installed { if ui.add(egui::Button::selectable(self.kind == Some(*k), k.name())).clicked() { self.kind = Some(*k) } });
+            ui.add_space(8.0);
+            let l = ui.label("Folder it works in");
+            let field = ui.add(egui::TextEdit::singleline(&mut self.folder).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(8, 6))).labelled_by(l.id);
+            // Where others work is where the next one is likely to be wanted.
+            let mut known: Vec<&str> = v.agents.iter().map(|a| a.folder.as_str()).filter(|f| !f.is_empty() && *f != self.folder).collect();
+            known.sort_unstable();
+            known.dedup();
+            let mut chosen = None;
+            if !known.is_empty() { ui.horizontal_wrapped(|ui| for f in known.iter().take(6) { if ui.small_button(format!("{}  {}", icon::FOLDER_SIMPLE, end(f))).on_hover_text(*f).clicked() { chosen = Some((*f).to_owned()) } }); }
+            if let Some(f) = chosen { self.folder = f }
+            ui.add_space(8.0);
+            let with = match v.keep { Some(Keep::Tmux) => "tmux", Some(Keep::Screen) => "screen", None => "" };
+            ui.add_enabled(v.keep.is_some(), egui::Checkbox::new(&mut self.keep, "Keep it running when the connection ends"));
+            ui.add(egui::Label::new(RichText::new(match v.keep {
+                Some(_) if self.keep => format!("It runs in {with}. Close the tab or RustGate at any time, and open the agent again from the list."),
+                Some(_) => "It ends together with this connection.".into(),
+                None => "This needs tmux or screen, and neither is on this server. The agent ends together with this connection.".into(),
+            }).weak()).wrap());
+            ui.add_space(14.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (ui.add_enabled(self.kind.is_some(), theme::primary("Start")).clicked() || enter) && let Some(k) = self.kind {
+                    let folder = self.folder.trim();
+                    let name = Some(last(folder)).filter(|n| !matches!(*n, "" | "~" | "/")).unwrap_or_else(|| k.program());
+                    // The time keeps two of them in one folder apart.
+                    let session = format!("{name}-{}", theme::date(jiff::Timestamp::now().as_second(), "%H%M%S"));
+                    out = Some(Do::Open { name: format!("{} · {name}", k.name()), command: work::start(k.program(), folder, v.keep.filter(|_| self.keep), &session) });
+                    open = false;
+                }
+                if ui.button("Cancel").clicked() { open = false }
+            });
+        });
+        if modal.should_close() { open = false }
+        (open, out)
+    }
+}
+
+fn last(folder: &str) -> &str { folder.trim_end_matches('/').rsplit('/').next().unwrap_or("") }
+
 /// The parts of the list, in the order in which they matter.
 const GROUPS: [(State, &str); 4] = [(State::Waiting, "Needs you"), (State::Working, "Working"), (State::Running, "Running"), (State::Idle, "Ready")];
 
@@ -180,6 +239,7 @@ pub fn ui(ui: &mut Ui, agents: &Agents, now_told: AgentSettings) -> Option<Do> {
             ui.label(RichText::new("AI agents").size(16.0).color(ui.visuals().strong_text_color()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (glyph, name) = if now_told.any() { (icon::BELL_RINGING, "Notifications are on") } else { (icon::BELL_SLASH, "Notifications are off") };
+                if ui.add_enabled(!v.installed.is_empty(), egui::Button::new(format!("{}  New", icon::PLUS))).on_hover_text("Start an agent on this server").on_disabled_hover_text("There is no agent on this server that can be started").clicked() { out = Some(Do::Start) }
                 let r = theme::toggle(ui, now_told.any(), glyph, "", name);
                 egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                     ui.label(RichText::new("Notifications").color(ui.visuals().strong_text_color()));
@@ -234,6 +294,7 @@ fn one(ui: &mut Ui, a: &Agent, now: i64, out: &mut Option<Do>) {
             let b = if needs { theme::primary(label) } else { egui::Button::new(label) };
             let r = ui.add_enabled(can, b.min_size(vec2(64.0, 26.0))).on_hover_text(help).on_disabled_hover_text(help);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can, format!("{label}: {}", a.name)));
+            if !a.folder.is_empty() && theme::icon_button(ui, icon::GIT_DIFF, "What has changed in its folder").clicked() { *out = Some(Do::Changes { name: a.name.clone(), folder: a.folder.clone() }) }
             if r.clicked() { *out = Some(match a.open() { Some(command) => Do::Open { name: a.name.clone(), command }, None => Do::Look }) }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(theme::name(&a.name, 14.0, Some(ui.visuals().strong_text_color()))).truncate()).on_hover_text(&a.name));
         }));

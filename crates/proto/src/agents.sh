@@ -16,7 +16,7 @@ awk '$4 ~ /^(claude|codex|gemini|opencode|aider|goose|cursor-agent|copilot|amp|q
     w=$(tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | sed -n 's/^WINDOW=\([0-9]*\)$/\1/p' | head -1)
     echo "$p ${w:--} $(readlink "/proc/$p/cwd" 2>/dev/null)"
 done
-echo "RG:installed"; for c in claude codex; do command -v "$c" >/dev/null 2>&1 && echo "$c"; done
+echo "RG:installed"; for c in claude codex gemini opencode aider cursor-agent copilot qwen tmux screen; do command -v "$c" >/dev/null 2>&1 && echo "$c"; done
 # Codex keeps the notes of its session open, and writes there when a turn begins and ends.
 echo "RG:codex"
 awk '$4 == "codex" || $5 ~ /^codex(\.m?js)?$/ { print $1 }' "$T" | head -20 | while read -r p; do

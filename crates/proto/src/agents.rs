@@ -7,7 +7,7 @@ use std::{collections::HashMap, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering
 use serde_json::Value;
 use tokio::{runtime, sync::Notify, time::Instant};
 
-use crate::{Task, direct::{quoted, sh}, meter::{self, Account, Told}, ssh::Access};
+use crate::{Task, direct::{quoted, sh}, meter::{self, Account, Told}, ssh::Access, work::Keep};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind { Claude, Codex, Gemini, OpenCode, Aider, Goose, Cursor, Copilot, Amp, Qwen }
@@ -18,6 +18,11 @@ impl Kind {
             "claude" => Self::Claude, "codex" => Self::Codex, "gemini" => Self::Gemini, "opencode" => Self::OpenCode, "aider" => Self::Aider,
             "goose" => Self::Goose, "cursor-agent" => Self::Cursor, "copilot" => Self::Copilot, "amp" => Self::Amp, "qwen" => Self::Qwen, _ => return None,
         })
+    }
+
+    /// What starts it.
+    pub fn program(self) -> &'static str {
+        match self { Self::Claude => "claude", Self::Codex => "codex", Self::Gemini => "gemini", Self::OpenCode => "opencode", Self::Aider => "aider", Self::Goose => "goose", Self::Cursor => "cursor-agent", Self::Copilot => "copilot", Self::Amp => "amp", Self::Qwen => "qwen" }
     }
 
     pub fn name(self) -> &'static str {
@@ -109,8 +114,12 @@ fn age(t: &str) -> i64 {
 
 struct Process { parent: u32, age: i64, kind: Option<Kind> }
 
-/// The agents, and those that are installed and can tell about their account.
-fn parse(text: &str) -> (Vec<Agent>, Vec<Kind>) {
+/// What one look at a server finds.
+#[derive(Default)]
+struct Found { agents: Vec<Agent>, /// Whose accounts are shown.
+    accounts: Vec<Kind>, installed: Vec<Kind>, keep: Option<Keep> }
+
+fn parse(text: &str) -> Found {
     let mut part: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut at = "";
     for l in text.lines() { if let Some(p) = l.strip_prefix("RG:") { at = p } else { part.entry(at).or_default().push(l) } }
@@ -176,11 +185,14 @@ fn parse(text: &str) -> (Vec<Agent>, Vec<Kind>) {
     }
     let rank = |s: State| match s { State::Waiting => 0, State::Working => 1, State::Running => 2, State::Idle => 3, State::Ended => 4 };
     out.sort_by_key(|a| (a.pid.is_none(), rank(a.state), -a.started));
-    let mut kinds: Vec<Kind> = lines("installed").iter().filter_map(|k| Kind::of(k)).collect();
+    let installed: Vec<Kind> = lines("installed").iter().filter_map(|k| Kind::of(k)).collect();
+    // Others are only of interest while they run, as they do not tell what they use.
+    let mut kinds: Vec<Kind> = installed.iter().copied().filter(|k| matches!(k, Kind::Claude | Kind::Codex)).collect();
     for a in &out { if a.pid.is_some() && !kinds.contains(&a.kind) { kinds.push(a.kind) } }
     // Always in the same order, whatever they do.
     kinds.sort_by_key(|k| *k as u8);
-    (out, kinds)
+    let keep = if lines("installed").contains(&"tmux") { Some(Keep::Tmux) } else { lines("installed").contains(&"screen").then_some(Keep::Screen) };
+    Found { agents: out, accounts: kinds, installed, keep }
 }
 
 /// The id at the end of the name of a file in which Codex keeps a conversation.
@@ -221,6 +233,9 @@ fn now() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.a
 pub struct View {
     pub agents: Vec<Agent>,
     pub accounts: Vec<Account>,
+    /// What can be started, and what keeps it running.
+    pub installed: Vec<Kind>,
+    pub keep: Option<Keep>,
     /// Whether the server has answered yet, and what went wrong.
     pub known: bool,
     pub problem: Option<String>,
@@ -263,7 +278,7 @@ impl Agents {
                 let found = match sh(&site, include_str!("agents.sh"), &[]).await { Ok(Some(t)) if t.contains("RG:end") => Ok(parse(&t)), Ok(None) => return, Ok(_) => Err("the server did not answer in full".to_owned()), Err(e) => Err(format!("{e:#}")) };
                 let mut wait = 60;
                 match found {
-                    Ok((mut a, kinds)) => {
+                    Ok(Found { agents: mut a, accounts: kinds, installed, keep }) => {
                         if !kinds.is_empty() && counted.is_none_or(|t| t.elapsed() > Duration::from_secs(25)) {
                             let names: Vec<_> = a.iter().filter(|a| a.kind == Kind::Claude).filter_map(|a| a.session.as_deref()).filter(|s| s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).map(quoted).take(30).collect();
                             if let Ok(Some(t)) = sh(&site, &format!("set -- {}\n{}", names.join(" "), include_str!("usage.sh")), &[]).await { (used, known) = usage(&t) }
@@ -276,6 +291,7 @@ impl Agents {
                         }
                         since = a.iter().map(|a| (a.key(), (a.state, a.since))).collect();
                         if a.iter().any(|a| a.pid.is_some()) { wait = 10 }
+                        (v.installed, v.keep) = (installed, keep);
                         v.accounts = meter::accounts(&kinds, &known);
                         let old = std::mem::replace(&mut v.agents, a);
                         let news: Vec<_> = if v.known { news(&old, &v.agents) } else { vec![] };
@@ -331,7 +347,7 @@ mod tests {
             {"pid":802,"cwd":"/it's","kind":"interactive","startedAt":999760000,"sessionId":"s-3","status":"idle"},
             {"id":"b4","cwd":"/srv","kind":"background","startedAt":999000000,"sessionId":"s-4","name":"Old","state":"blocked"},
             {"pid":9,"cwd":"/srv","kind":"interactive","startedAt":1,"sessionId":"s-5","name":"Gone","status":"idle"}]"#;
-        let a = parse(&format!("{LIST}{told}\nRG:end\n")).0;
+        let a = parse(&format!("{LIST}{told}\nRG:end\n")).agents;
         let get = |s: &str| a.iter().find(|a| a.session.as_deref() == Some(s) || a.kind.name() == s).unwrap();
         assert_eq!(a.len(), 8, "{a:#?}");
         assert_eq!(get("Aider").open().unwrap(), "tmux attach -t '%5'");
@@ -355,21 +371,22 @@ mod tests {
         let id = "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0001";
         for (event, state) in [("\"type\":\"task_started\"", State::Working), ("\"type\":\"task_complete\"", State::Idle), ("\"type\":\"turn_aborted\"", State::Idle), ("-", State::Idle)] {
             // The program that writes is below the one that was started.
-            let (a, kinds) = parse(&format!("{}\nRG:installed\nclaude\nRG:codex\n703 {event} rollout-2026-12-31T10-00-00-{id}\nRG:end\n", LIST.replace("RG:claude\n", "")));
+            let Found { agents: a, accounts: kinds, installed, keep } = parse(&format!("{}\nRG:installed\nclaude\nqwen\nscreen\nRG:codex\n703 {event} rollout-2026-12-31T10-00-00-{id}\nRG:end\n", LIST.replace("RG:claude\n", "")));
             let c = a.iter().find(|a| a.kind == Kind::Codex).unwrap();
             assert_eq!((c.pid, c.state, c.session.as_deref()), (Some(702), state, Some(id)));
             assert_eq!(kinds, [Kind::Claude, Kind::Codex, Kind::Gemini, Kind::Aider]);
+            assert_eq!((&installed[..], keep), (&[Kind::Claude, Kind::Qwen][..], Some(Keep::Screen)));
         }
     }
 
     #[test]
     fn an_older_claude_is_found_by_its_program() {
         for told in ["", "error: unknown command 'agents'"] {
-            let a = parse(&format!("{LIST}{told}\nRG:end\n")).0;
+            let a = parse(&format!("{LIST}{told}\nRG:end\n")).agents;
             let claude: Vec<_> = a.iter().filter(|a| a.kind == Kind::Claude).map(|a| a.pid.unwrap()).collect();
             assert_eq!({ let mut c = claude; c.sort_unstable(); c }, [502, 602, 802]);
         }
-        assert!(parse("").0.is_empty() && parse("RG:now\nx y\nRG:processes\n1 1 a b c\nRG:end").0.is_empty());
+        assert!(parse("").agents.is_empty() && parse("RG:now\nx y\nRG:processes\n1 1 a b c\nRG:end").agents.is_empty());
     }
 
     #[test]
@@ -384,8 +401,8 @@ mod tests {
         let all = meter::accounts(&[Kind::Claude, Kind::Codex, Kind::Gemini], &HashMap::new());
         assert_eq!(all.iter().map(|a| a.told).collect::<Vec<_>>(), [Told::Off, Told::Soon, Told::Never]);
 
-        let one = parse(&format!("{LIST}{}\nRG:end", r#"[{"pid":502,"sessionId":"s","status":"busy"}]"#)).0;
-        let two = parse(&format!("{LIST}{}\nRG:end", r#"[{"pid":502,"sessionId":"s","status":"idle"}]"#)).0;
+        let one = parse(&format!("{LIST}{}\nRG:end", r#"[{"pid":502,"sessionId":"s","status":"busy"}]"#)).agents;
+        let two = parse(&format!("{LIST}{}\nRG:end", r#"[{"pid":502,"sessionId":"s","status":"idle"}]"#)).agents;
         assert_eq!((news(&one, &two).len(), news(&two, &one).len(), news(&two, &two).len(), news(&[], &two).len()), (1, 0, 0, 0));
     }
 }

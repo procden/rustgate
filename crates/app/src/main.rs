@@ -3,6 +3,7 @@
 mod agents;
 mod app;
 mod bidi;
+mod changes;
 mod clipboard;
 mod code;
 mod complete;
@@ -21,6 +22,7 @@ mod launch;
 mod notify;
 mod library;
 mod palette;
+mod picture;
 mod place;
 mod quick;
 mod router;
