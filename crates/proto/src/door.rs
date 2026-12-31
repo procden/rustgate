@@ -56,9 +56,10 @@ async fn open(site: &Site, gate: &Gate, way: &str, helpers: &(dyn Fn(Machine) ->
     ensure!(path.len() < 100, "the home folder on the server has too long a name for this");
     site.door(Some((path.clone(), gate.clone())));
     if site.main.streamlocal_forward(&path).await.is_err() { site.door(None); bail!("the server does not allow this. Its setting AllowStreamLocalForwarding must be on") }
-    run(site, &format!(r#"cd "$d" && echo {socket} > {way}.new && mv -f {way}.new {way}.way
+    run(site, &format!(r#"cd "$d" || exit 1
+echo {socket} > {way}.new && mv -f {way}.new {way}.way
 grep -ls '^{way}$' *.key | while read -r k; do touch "$k"; done
-find . -maxdepth 1 -type f \( -name '*.key' -o -name '*.way' \) -mtime +90 -exec rm -f {{}} \;"#), &[]).await?;
+find . -maxdepth 1 \( -name '*.key' -o -name '*.way' -o -name '*.sock' \) ! -name {socket} -mtime +90 -exec rm -f {{}} \;"#), &[]).await?;
     let _ = run(site, OLD, &[]).await;
     Ok(dir)
 }
