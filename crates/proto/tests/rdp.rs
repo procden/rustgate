@@ -55,6 +55,8 @@ impl RdpServerInputHandler for Input {
 /// Files on the server's clipboard, and the drive the client shares.
 #[derive(Clone, Default)]
 struct Shared { files: Arc<Mutex<Vec<(String, Option<Vec<u8>>)>>>, events: Arc<Mutex<Option<UnboundedSender<ServerEvent>>>>, asked: Arc<Mutex<Vec<(u64, u32)>>>, drive: Arc<Mutex<Vec<String>>>,
+    /// Whether the clipboard of the current session takes anything yet. What is copied earlier is dropped.
+    ready: Arc<std::sync::atomic::AtomicBool>,
     /// The client's clipboard: the format of its files, their list, and what was read of them.
     theirs: Arc<Mutex<(Option<ClipboardFormatId>, Vec<FileDescriptor>, Vec<(u32, Option<Vec<u8>>)>)>> }
 
@@ -80,6 +82,7 @@ impl Shared {
     fn send(&self, e: ServerEvent) { let _ = self.events.lock().unwrap().as_ref().expect("connected").send(e); }
     /// What Ctrl+C does on the server.
     fn copy(&self, files: &[(&str, Option<Vec<u8>>)]) {
+        wait("the clipboard", || self.ready.load(std::sync::atomic::Ordering::Relaxed));
         *self.files.lock().unwrap() = files.iter().map(|(n, d)| (n.to_string(), d.clone())).collect();
         self.send(ServerEvent::Clipboard(ClipboardMessage::SendInitiateFileCopy(files.iter().map(|(n, d)| {
             let (path, name) = n.rsplit_once('\\').map_or((None, *n), |(p, n)| (Some(p.to_owned()), n));
@@ -96,14 +99,14 @@ impl std::fmt::Debug for Shared { fn fmt(&self, f: &mut std::fmt::Formatter<'_>)
 ironrdp_core::impl_as_any!(Side);
 
 impl ServerEventSender for Side { fn set_sender(&mut self, s: UnboundedSender<ServerEvent>) { *self.0.events.lock().unwrap() = Some(s) } }
-impl CliprdrBackendFactory for Side { fn build_cliprdr_backend(&self) -> Box<dyn CliprdrBackend> { Box::new(Side(self.0.clone())) } }
+impl CliprdrBackendFactory for Side { fn build_cliprdr_backend(&self) -> Box<dyn CliprdrBackend> { self.0.ready.store(false, std::sync::atomic::Ordering::Relaxed); Box::new(Side(self.0.clone())) } }
 impl CliprdrServerFactory for Side {}
 impl RdpdrServerFactory for Side { fn build_backend(&self) -> Box<dyn RdpdrServerBackend> { Box::new(Side(self.0.clone())) } }
 
 impl CliprdrBackend for Side {
     fn temporary_directory(&self) -> &str { "" }
     fn client_capabilities(&self) -> ClipboardGeneralCapabilityFlags { ClipboardGeneralCapabilityFlags::all() }
-    fn on_ready(&mut self) {}
+    fn on_ready(&mut self) { self.0.ready.store(true, std::sync::atomic::Ordering::Relaxed) }
     fn on_request_format_list(&mut self) {}
     fn on_process_negotiated_capabilities(&mut self, _: ClipboardGeneralCapabilityFlags) {}
     fn on_remote_copy(&mut self, f: &[ClipboardFormat]) { self.0.theirs.lock().unwrap().0 = f.iter().find(|f| f.name().is_some_and(|n| n.value() == ClipboardFormatName::FILE_LIST.value())).map(|f| f.id()) }
@@ -229,7 +232,7 @@ fn copied_files_arrive_fast_from_far_away_and_survive_a_break() {
         let (events, rx) = Events::new(|| {});
         let s = RdpSession::open(rt.handle(), &c, trust.clone(), (640, 480), false, events).unwrap();
         connected(&rx);
-        // The first picture means that everything else is ready too.
+        // The first picture means that input arrives too.
         wait("pixels", || s.screen.lock().unwrap().crop(Area { x: 96, y: 32, w: 1, h: 1 })[0] > 240);
         (s, rx)
     };
