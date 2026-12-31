@@ -45,6 +45,12 @@ jobs:
             echo "== $file"
             sudo RUSTGATE_HELPER="$PWD/target/debug/rustgate-courier" "$file"
           done 2>&1 | tee -a report/Linux.log
+      # Before the desktops: signing in to them can leave this machine without a screen to take pictures of.
+      - name: Start it on Windows
+        if: always() && runner.os == 'Windows'
+        run: |
+          cargo build -p rustgate --locked 2>&1 | tee -a report/Windows.log
+          pwsh .github/scripts/smoke.ps1 target/debug/rustgate.exe report 2>&1 | tee -a report/Windows.log
       - name: Copies between two Windows desktops
         if: always() && runner.os == 'Windows'
         run: |
@@ -54,11 +60,6 @@ jobs:
       - name: Lints
         if: always()
         run: cargo clippy --workspace --all-targets --features rustgate-courier/engine --locked 2>&1 | tee -a "report/$RUNNER_OS.log"
-      - name: Start it on Windows
-        if: always() && runner.os == 'Windows'
-        run: |
-          cargo build -p rustgate --locked 2>&1 | tee -a report/Windows.log
-          pwsh .github/scripts/smoke.ps1 target/debug/rustgate.exe report 2>&1 | tee -a report/Windows.log
       - name: Start it on Linux
         if: always() && runner.os == 'Linux'
         run: |
