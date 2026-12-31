@@ -1,9 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.7.1
 
 ### Added
-- Connections and folders can be put into any order: drag them, and a line shows where they will be. A folder can also be dragged into another one. **Alt+Up** and **Alt+Down** do the same with the keyboard, and **Sort by name** in the menu of a folder goes back.
+- Connections and folders can be put into any order: drag them, and a line shows where they will be. A folder can also be dragged into another one. **Alt+Up** and **Alt+Down** do the same with the keyboard, and **Sort what is in it by name** in the menu of a folder goes back.
 - Two buttons above the list expand or collapse all folders.
 
 ### Changed
