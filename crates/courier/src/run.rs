@@ -204,7 +204,9 @@ pub async fn work_on(dir: &Path, served: bool) -> Result<()> {
         } => Some(r),
         () = stop.notified() => None,
     };
+    // From here on nobody else writes the status.
     attends.abort();
+    let _ = attends.await;
     let mine = std::fs::read_to_string(dir.join(TURN)).map_or(true, |t| t == turn);
     s.with(|s| match &end {
         Some(Ok(())) => s.phase = Phase::Done,
@@ -217,6 +219,15 @@ pub async fn work_on(dir: &Path, served: bool) -> Result<()> {
     if !mine { return Ok(()) }
     if end.is_none() { s.clean() }
     let st = s.with(|s| s.clone());
+    // The secrets go first: whoever reads that the copy has ended can rely on it.
+    let forget = || for f in [file::KEY, file::HOSTS, file::ALLOW, file::LINK] { let _ = std::fs::remove_file(dir.join(f)); let _ = std::fs::remove_file(work.join(f)); };
+    #[cfg(unix)]
+    let mut closed = Ok(());
+    if st.phase.over() {
+        forget();
+        #[cfg(unix)]
+        if served { closed = crate::keys::forget(None, &j.id) }
+    }
     note(&format!("ends: {:?}, {} of {} files", st.phase, st.files.0, st.files.1));
     // If the desktop is disconnected right now, the last word waits until it is back. RustGate clears the folder away when it needs no answer.
     for _ in 0..300 {
@@ -224,12 +235,13 @@ pub async fn work_on(dir: &Path, served: bool) -> Result<()> {
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
     if st.phase.over() {
-        for f in [file::KEY, file::HOSTS, file::ALLOW, file::LINK] { let _ = std::fs::remove_file(dir.join(f)); let _ = std::fs::remove_file(work.join(f)); }
-        #[cfg(unix)]
-        if served { crate::keys::forget(None, &j.id)? }
+        // Once more for a desktop that was disconnected until now.
+        forget();
         #[cfg(windows)]
         let _ = std::fs::remove_dir_all(&work);
     }
+    #[cfg(unix)]
+    closed?;
     Ok(())
 }
 

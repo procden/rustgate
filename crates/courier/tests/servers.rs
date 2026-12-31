@@ -134,11 +134,12 @@ fn signs_in_with_a_key_that_can_do_nothing_else() {
         let s = until(taker, "end", |s| s.phase.over());
         assert_eq!((s.phase, s.via, s.files), (Phase::Done, Via::Ssh, (1, 1)));
         assert_eq!(until(&near, "end", |s| s.phase.over()).phase, Phase::Done);
+        // Nothing secret is left by the time the end is told.
+        assert!(!near.join(file::KEY).exists());
         assert_eq!(until(&far, "end", |s| s.phase.over()).phase, Phase::Done);
         assert!(Command::new("cmp").arg(&from).arg(to.join("big.bin")).status().unwrap().success());
-        // The way in is closed again and nothing secret is left.
+        // The way in is closed again.
         let start = Instant::now();
         while std::fs::read_to_string(&keys).unwrap() != "# mine\n" { assert!(start.elapsed() < Duration::from_secs(5)); std::thread::sleep(Duration::from_millis(50)) }
-        assert!(!near.join(file::KEY).exists());
     }
 }
