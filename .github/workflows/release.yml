@@ -70,6 +70,16 @@ jobs:
       - run: |
           cp target/release/rustgate.exe dist/RustGate.exe
           python build/licenses.py dist/THIRD-PARTY-LICENSES.txt
+      - name: Make the setup
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$version" build\installer.iss 2>&1 | Tee-Object -Append report\windows.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pwsh .github/scripts/install.ps1 dist/RustGate-Setup.exe $version report 2>&1 | Tee-Object -Append report\windows.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # People get the setup, not the bare program.
+          Remove-Item dist\RustGate.exe
       - uses: actions/upload-artifact@v7
         with:
           name: program-windows
@@ -145,16 +155,18 @@ jobs:
         if: github.ref_type == 'tag'
         run: |
           cp LICENSE-MIT LICENSE-APACHE NOTICE dist/
-          (cd dist && sha256sum RustGate.exe RustGate-x86_64.AppImage > SHA256SUMS.txt)
+          (cd dist && sha256sum RustGate-Setup.exe RustGate-x86_64.AppImage > SHA256SUMS.txt)
           { awk -v v="## ${GITHUB_REF_NAME#v}" '$0 == v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md; cat .github/release-notes.md; } > notes.md
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "RustGate ${GITHUB_REF_NAME#v}" --notes-file notes.md
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --repo "$GITHUB_REPOSITORY" --verify-tag --title "RustGate ${GITHUB_REF_NAME#v}" --notes-file notes.md
           gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          # Only now, as every RustGate that looks for updates sees it from here on.
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest --repo "$GITHUB_REPOSITORY"
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json url,isDraft,name,body,assets | tee report/release.json
           cat dist/SHA256SUMS.txt | tee report/release.log
       - if: always()
         run: |
           mkdir -p report && echo "${{ job.status }}" > report/release.result
           if [ "$GITHUB_REF_TYPE" = tag ]; then .github/scripts/report.sh release-reports; exit; fi
-          for f in RustGate.exe RustGate-x86_64.AppImage; do [ ! -e "dist/$f" ] || cp "dist/$f" report/; done
+          for f in RustGate-Setup.exe RustGate-x86_64.AppImage; do [ ! -e "dist/$f" ] || cp "dist/$f" report/; done
           (cd report && sha256sum RustGate* > SHA256SUMS.txt) || true
           .github/scripts/report.sh trial-build

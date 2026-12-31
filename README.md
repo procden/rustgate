@@ -24,6 +24,15 @@ Version 0.7, an early build. The automatic tests pass on Windows and Linux, and 
 
 Tested on Linux: SSH, SFTP, tunnels and jump hosts against a real OpenSSH server; FTP against Pure-FTPd, ProFTPD and vsftpd; MikroTik against real RouterOS 7.25.3 and 6.49.17 in virtual machines; RDP with downloads, shared folders and changes of resolution, VNC, Telnet and the MikroTik API against small test servers. The interface was tested under Linux too. No real Windows host, RD Gateway, VNC product or physical MikroTik device has been tried by the developers. H.264, sound, copying files with Ctrl+V, the RD Gateway, the SSH agent and Wake on LAN are built in but untested. Imports were tested with passwords written by the real mRemoteNG; the RDM and WinBox formats are not documented by their makers and were tested only with files made for the tests.
 
+## Installing and updating
+
+Get the newest version from the [releases](https://github.com/procden/rustgate/releases/latest).
+
+- **Windows:** start `RustGate-Setup.exe`. It installs RustGate for you alone, in `%LOCALAPPDATA%\Programs\RustGate`, and needs no administrator. It is not code-signed, so SmartScreen may warn: choose **More info**, **Run anyway**. Remove it like any other program in the Windows settings; your vault stays.
+- **Linux:** see [On Linux](#on-linux).
+
+RustGate asks GitHub once a day whether there is a new version, and shows **Update** at the top if so. Nothing is downloaded or installed until you say so. **Settings**, **About and updates** has the switch for it and a button to look at once.
+
 ## Using it
 
 - **Search everything:** press `/`, or Ctrl+Shift+K inside a session.
@@ -128,7 +137,7 @@ On Windows, with Rust, Visual Studio Build Tools, CMake and Ninja: `cargo build 
 Copies straight between servers need a helper for each kind of server inside the program. `build/build-helpers.sh` builds the one for the system it runs on into the folder `helpers`. Set `RUSTGATE_HELPERS` to that folder, as a full path, when building RustGate. Without it everything works, but those copies go through your computer.
 
 For Linux, on Linux, with CMake, squashfs-tools, `libasound2-dev` and `libxkbcommon-x11-0`: `build/build-linux.sh` writes `dist/RustGate-x86_64.AppImage`.
-For Windows, on Linux, with `cargo-xwin`, clang, lld, CMake and Ninja: `build/build-windows.sh` writes `dist/RustGate.exe`.
+For Windows, on Linux, with `cargo-xwin`, clang, lld, CMake and Ninja: `build/build-windows.sh` writes `dist/RustGate.exe`. `build/installer.iss` makes the setup from it with [Inno Setup](https://jrsoftware.org/isinfo.php), on Windows.
 Tests: `cargo test --workspace`. They start throwaway servers on loopback, including OpenSSH if it is installed.
 
 On GitHub, every change is tested on Windows and Linux, and the program is started once on both. Pushing a tag such as `v0.7.0` builds and publishes a release with both programs. The results are on the branches `ci-reports` and `release-reports`.

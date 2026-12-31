@@ -31,6 +31,7 @@ mod theme;
 mod toast;
 mod tools;
 mod transfers;
+mod update;
 mod window;
 mod winkeys;
 
@@ -71,10 +72,12 @@ fn main() -> eframe::Result {
     #[cfg(not(windows))]
     let window = window.with_app_id("rustgate");
     let options = place::options(window);
-    eframe::run_native("RustGate", options, Box::new(|cc| {
+    let end = eframe::run_native("RustGate", options, Box::new(|cc| {
         theme::apply(&cc.egui_ctx);
         theme::add_fonts(&cc.egui_ctx);
-        std::thread::spawn(|| transfers::tidy(&transfers::root()));
+        std::thread::spawn(|| { transfers::tidy(&transfers::root()); update::tidy() });
         Ok(Box::new(app::App::new(vault_path())?))
-    }))
+    }));
+    update::finish();
+    end
 }

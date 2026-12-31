@@ -678,6 +678,8 @@ pub struct Settings {
     pub compact: bool,
     /// How many daily copies of the vault are kept; 0 for none.
     pub backups: u32,
+    /// Look for new versions of RustGate once a day.
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
@@ -685,7 +687,7 @@ impl Default for Settings {
         Self {
             auto_lock_minutes: 15, lock_on_minimize: false, clipboard_seconds: 30, winbox_path: String::new(), terminal_font_size: 14, theme: Theme::default(), zoom: 100,
             export_profiles: vec![], terminal: TerminalSettings::default(), files: FileSettings::default(), snippets: vec![], open_in: OpenIn::Tab, reuse_tabs: true,
-            confirm_close: true, reopen: false, reconnect: true, keep_history: true, trash_days: 30, compact: false, backups: 7,
+            confirm_close: true, reopen: false, reconnect: true, keep_history: true, trash_days: 30, compact: false, backups: 7, check_updates: true,
         }
     }
 }

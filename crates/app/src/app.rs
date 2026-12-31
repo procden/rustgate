@@ -6,7 +6,7 @@ use tokio::runtime::Runtime;
 
 use crate::{
     clipboard::Clipboard, editor::{self, Bulk, Editor, Known, LoginEditor, Outcome}, home::Home, launch, palette::{Chosen, Command, Palette}, session::{Look, Place, Request, State, Tab}, settings::{Out, Page, SettingsPage},
-    sidebar::{Action, Sidebar, item}, split::{self, MOST, Shape, Side, Split}, theme::{self, icon}, toast::Toasts, tools::{Checks, Tools}, transfers::{Order, Send, Side as End, Target, Transfers}, window::{Shared, Window},
+    sidebar::{Action, Sidebar, item}, split::{self, MOST, Shape, Side, Split}, theme::{self, icon}, toast::Toasts, tools::{Checks, Tools}, transfers::{Order, Send, Side as End, Target, Transfers}, update::Updates, window::{Shared, Window},
 };
 
 /// An open connection, in a tab of the main window or in a window of its own.
@@ -68,6 +68,7 @@ pub struct App {
     send: Option<Send>,
     undo: Option<Before>,
     clipboard: Clipboard,
+    updates: Updates,
 }
 
 const fn ctrl_shift(k: Key) -> KeyboardShortcut { KeyboardShortcut::new(Modifiers::CTRL.plus(Modifiers::SHIFT), k) }
@@ -78,7 +79,7 @@ impl App {
     pub fn new(path: PathBuf) -> std::io::Result<Self> {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         Ok(Self {
-            rt, path, vault: None, password: Secret::default(), repeat: Secret::default(), error: None, slots: vec![], active: None, splits: vec![], panes: vec![], fronted: None, full: false, shared: Arc::default(),
+            updates: Updates::new(&path), rt, path, vault: None, password: Secret::default(), repeat: Secret::default(), error: None, slots: vec![], active: None, splits: vec![], panes: vec![], fronted: None, full: false, shared: Arc::default(),
             sidebar: Sidebar::default(), hide_sidebar: false, home: Home::default(), settings: None, palette: None, tools: Tools::default(), checks: Checks::default(),
             editor: None, bulk: None, login: None, remove: None, folder: None, ask: None, quit: false, visits: vec![], reopened: false, toasts: Toasts::default(), transfers: Transfers::default(), send: None, undo: None, clipboard: Clipboard::default(),
         })
@@ -186,6 +187,7 @@ impl App {
             self.dropped(&ctx);
             if self.settings.is_some() { self.settings_ui(ui) } else { self.main_ui(ui) }
             self.dialogs(&ctx);
+            self.update_ui(&ctx);
         }
         self.ask_ui(&ctx);
         self.transfers.tick(&mut self.toasts);
@@ -514,7 +516,7 @@ impl App {
     fn settings_ui(&mut self, ui: &mut Ui) {
         let (Some(s), Some(v)) = (&mut self.settings, &mut self.vault) else { return };
         let ctx = ui.ctx().clone();
-        match s.ui(ui, v, self.rt.handle(), &mut self.tools, &mut self.toasts) {
+        match s.ui(ui, v, self.rt.handle(), &mut self.tools, &mut self.updates, &mut self.toasts) {
             Out::Stay => {}
             Out::Back => self.settings = None,
             Out::Act(a) => self.act(&ctx, a),
@@ -768,6 +770,7 @@ impl App {
                         if group.len() > 1 && item(ui, icon::SQUARE, "One at a time") { act = Some(Do::Apart(id)) }
                     }).response.on_hover_text("Show sessions side by side");
                 }
+                self.updates.button(ui);
                 if !self.transfers.is_empty() {
                     let n = self.transfers.running();
                     if theme::toggle(ui, self.transfers.open, icon::PAPER_PLANE_TILT, &if n > 0 { n.to_string() } else { String::new() }, "Files on their way between connections").clicked() { self.transfers.open = !self.transfers.open }
@@ -1037,6 +1040,15 @@ impl App {
                 FolderTask::Rename(_) => {}
             }
         } else if no || modal.should_close() { self.folder = None }
+    }
+
+    fn update_ui(&mut self, ctx: &egui::Context) {
+        let Some(v) = &self.vault else { return };
+        self.updates.tick(ctx, self.rt.handle(), v.db.settings.check_updates);
+        if !self.updates.open { return }
+        let ids: Vec<u64> = self.slots.iter().map(|s| s.id).collect();
+        let (n, copying) = (self.busy(&ids), self.slots.iter().map(|s| s.tab().copying()).sum());
+        if self.updates.dialog(ctx, self.rt.handle(), (n > 0).then(|| interrupted(n, copying))) { self.quit = true; ctx.send_viewport_cmd(ViewportCommand::Close) }
     }
 
     fn ask_ui(&mut self, ctx: &egui::Context) {

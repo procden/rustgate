@@ -26,6 +26,10 @@ skrifa = "0.49"
 png = "0.18"
 flate2 = "1"
 tokio = { version = "1", features = ["rt-multi-thread"] }
+# Fetches updates. Reached like the browser does it, through a proxy if the system has one.
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "system-proxy"] }
+serde_json = "1"
+sha2 = "0.10"
 arboard = { version = "3", default-features = false }
 
 # Direct3D/Vulkan through wgpu on Windows: it falls back to software rendering on servers and VMs without a GPU driver.

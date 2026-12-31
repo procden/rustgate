@@ -33,7 +33,7 @@ pub const PAGES: [Entry; 17] = [
     e(Page::Export, icon::UPLOAD_SIMPLE, "Export", "Data", "csv winbox rdp backup"),
     e(Page::Backups, icon::DATABASE, "Backups", "Data", "copy restore vault"),
     e(Page::Keyboard, icon::KEYBOARD, "Keyboard", "Help", "shortcuts keys"),
-    e(Page::About, icon::INFO, "About", "Help", "version location vault"),
+    e(Page::About, icon::INFO, "About and updates", "Help", "version update new upgrade location vault"),
 ];
 
 pub enum Out { Stay, Back, Merge(Vec<Connection>, MergeOptions), Act(Action), EditLogin(String), Restore(Vec<String>) }
@@ -58,7 +58,7 @@ impl SettingsPage {
         Self { page, s: s.clone(), search: String::new(), current: Secret::default(), new: Secret::default(), repeat: Secret::default(), message: None, typing: false, import: ImportPane::default(), export: ExportPane::new(), library: Library::default() }
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, vault: &mut Vault, rt: &Handle, tools: &mut Tools, toasts: &mut Toasts) -> Out {
+    pub fn ui(&mut self, ui: &mut Ui, vault: &mut Vault, rt: &Handle, tools: &mut Tools, updates: &mut crate::update::Updates, toasts: &mut Toasts) -> Out {
         let mut out = Out::Stay;
         egui::Panel::left("settings menu").resizable(false).exact_size(214.0).show(ui, |ui| {
             ui.add_space(8.0);
@@ -99,7 +99,7 @@ impl SettingsPage {
                     Page::Tools => { tools.ui(ui, rt, &vault.db.connections); None }
                     Page::Import => self.import.ui(ui, &vault.db.connections).map(|(items, options)| Out::Merge(items, options)),
                     Page::Export => { self.export.ui(ui, vault, &mut self.s.export_profiles, toasts); None }
-                    Page::About => { about(ui, vault.path()); None }
+                    Page::About => { updates.section(ui, rt, &mut self.s.check_updates); about(ui, vault.path()); None }
                     Page::Keyboard => { keyboard(ui); None }
                     Page::Logins => self.library.logins(ui, vault),
                     Page::History => self.library.history(ui, vault, &mut self.s),
