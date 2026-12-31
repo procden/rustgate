@@ -18,7 +18,7 @@ curve25519-dalek = "5"
 fiat-crypto = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
-hmac = "0.12"
+hmac = "0.13"
 ironrdp-client = { version = "0.3", default-features = false, features = ["rustls", "gateway", "clipboard", "rdpdr", "sound"] }
 ironrdp-cliprdr = "0.10"
 ironrdp-core = "0.3"
@@ -32,8 +32,8 @@ rustls-native-certs = "0.8"
 russh = { version = "0.67", default-features = false, features = ["aws-lc-rs", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "cipher-aes-cbc", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption"] }
 russh-sftp = "4"
 smallvec = "1"
-sha1 = "0.10"
-sha2 = "0.10"
+sha1 = "0.11"
+sha2 = "0.11"
 subtle = "2"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "sync", "time", "io-util", "fs", "process"] }
