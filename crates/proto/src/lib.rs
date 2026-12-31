@@ -5,6 +5,7 @@
 //! the user, pins the fingerprint and connects again. MikroTik's WinBox port has no such identity:
 //! there the router proves during sign-in that it knows the password.
 
+pub mod agents;
 pub mod direct;
 pub mod files;
 pub mod framebuffer;

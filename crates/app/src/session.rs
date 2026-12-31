@@ -4,7 +4,7 @@ use std::{path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}, mpsc:
 
 use egui::{Align, Key, Layout, Modifiers, RichText, Ui, ViewportId};
 use rustgate_core::{Connection, Protocol, Secret, model::{FileSettings, Snippet, TerminalSettings}, trust::TrustStore};
-use rustgate_proto::{Event, Events, Identity, Prompt, files::{FilesSession, Options, Unfinished}, rdp::{Left, RdpOperation, RdpSession, Scancode}, routeros::RouterSession, ssh::SshSession, telnet::TelnetSession, terminal::{Console, Shell, Size}, vnc::VncSession};
+use rustgate_proto::{agents::Agents, Event, Events, Identity, Prompt, files::{FilesSession, Options, Unfinished}, rdp::{Left, RdpOperation, RdpSession, Scancode}, routeros::RouterSession, ssh::SshSession, telnet::TelnetSession, terminal::{Console, Shell, Size}, vnc::VncSession};
 use tokio::runtime::Handle;
 
 use crate::{downloads::Card, explorer::Explorer, keys, router::RouterView, screen::{FULL_SCREEN, ScreenView}, sidebar::item, term::TermView, theme::{self, icon}, transfers::What};
@@ -28,7 +28,8 @@ pub struct Look {
 }
 
 /// Terminal and files over one SSH connection.
-struct Ssh { s: SshSession, terminal: Option<(Console, TermView)>, files: Option<Box<Explorer>>, terminal_on: bool, files_on: bool, /** The files are only there for the editor. */ editing: bool }
+struct Ssh { s: Arc<SshSession>, /// Watched from when they are first shown until the tab ends, so that there is news of them while they are hidden.
+    agents: Option<Agents>, agents_on: bool, rt: Handle, terminal: Option<(Console, TermView)>, files: Option<Box<Explorer>>, terminal_on: bool, files_on: bool, /** The files are only there for the editor. */ editing: bool }
 
 enum Session {
     Ssh(Box<Ssh>),
@@ -59,6 +60,10 @@ pub enum Request {
     /// Leaves the sessions it is shown beside.
     Alone,
     Duplicate,
+    /// Another tab for this server, called so, in which this is typed first.
+    Run { name: String, command: String },
+    /// An agent waits for the user or has finished.
+    News(String),
     /// Asks which connection these files of this one go to.
     Send(What),
     /// Copies files of another session to this one, into this folder.
@@ -92,6 +97,8 @@ pub struct Tab {
     /// The window to wake when something arrives.
     window: Arc<Mutex<ViewportId>>,
     pub out: Vec<Request>,
+    /// What this tab is called and types first, instead of what is saved. Also after a broken connection.
+    pub run: Option<(String, String)>,
     /// When to connect again, and how often that was tried.
     retry: Option<Instant>,
     tries: u32,
@@ -120,7 +127,7 @@ impl Tab {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed), c, state: State::Connecting("Connecting".into()), since: None, untrusted: None, prompt: None, session: None, events: None, entered: None, left: vec![], left_rdp: Left::default(), form: None,
-            window: Arc::new(Mutex::new(ViewportId::ROOT)), out: vec![], retry: None, tries: 0, bar_until: Instant::now(), pinned: false, keep: None, on_top: false, downloads_dir: String::new(), own_offer: None, choosing: None,
+            window: Arc::new(Mutex::new(ViewportId::ROOT)), out: vec![], run: None, retry: None, tries: 0, bar_until: Instant::now(), pinned: false, keep: None, on_top: false, downloads_dir: String::new(), own_offer: None, choosing: None,
         }
     }
 
@@ -152,6 +159,7 @@ impl Tab {
         (self.state, self.since) = (State::Connecting("Connecting".into()), None);
         // Drop the old session first, so two never run at once.
         self.end();
+        if let Some((name, command)) = &self.run { (self.c.name, self.c.ssh.command) = (name.clone(), command.clone()) }
         let mut c = self.c.clone();
         let entered = self.entered.is_some();
         if let Some((user, password)) = &self.entered { (c.username, c.password) = (user.clone(), password.clone()) }
@@ -171,10 +179,11 @@ impl Tab {
         self.session = Some(match c.protocol {
             Protocol::Ssh | Protocol::Sftp => {
                 let files = c.protocol == Protocol::Sftp;
-                let s = SshSession::open(rt, c, trust, events);
-                let mut x = Ssh { s, terminal: None, files: None, terminal_on: !files, files_on: files, editing: false };
+                let s = Arc::new(SshSession::open(rt, c, trust, events));
+                let mut x = Ssh { s, agents: None, agents_on: false, rt: rt.clone(), terminal: None, files: None, terminal_on: !files, files_on: files, editing: false };
                 // The files come back too if they were being copied.
                 if !self.left.is_empty() { x.files_on = true }
+                if self.run.is_some() { (x.terminal_on, x.files_on) = (true, false) }
                 x.open(&self.c, look);
                 if let Some(f) = &mut x.files { f.resume(std::mem::take(&mut self.left)) }
                 Session::Ssh(Box::new(x))
@@ -251,6 +260,10 @@ impl Tab {
         self.watch_offer();
         if let Some(found) = self.choosing.as_ref().and_then(|d| d.done()) { self.choosing = None; self.offer_own(&found) }
         if let Some(Session::Ssh(x)) = &mut self.session && let Some(f) = &mut x.files { self.out.extend(f.said.drain(..).map(|(bad, t)| Request::Say(bad, t))) }
+        if let Some(Session::Ssh(x)) = &self.session && let Some(a) = &x.agents {
+            let news = std::mem::take(&mut a.view().news);
+            for a in news { self.out.push(Request::News(format!("{} on {} {}", a.name, self.c.display_name(), if a.state == rustgate_proto::agents::State::Waiting { "needs you" } else { "has finished" }))) }
+        }
         if let Some(Session::Files(f)) = &mut self.session { self.out.extend(f.said.drain(..).map(|(bad, t)| Request::Say(bad, t))) }
         self.downloads_dir = crate::explorer::downloads(&look.files).display().to_string();
         if let Some(at) = self.keep {
@@ -385,7 +398,18 @@ impl Tab {
                 if let State::Connecting(s) = &self.state { ui.label(RichText::new(format!("{s}…")).size(16.0)); }
                 ui.weak(self.c.address());
             }); }
-            Some(Session::Ssh(x)) => x.ui(ui, self.id, &self.c, look),
+            Some(Session::Ssh(x)) => {
+                if x.agents_on && let Some(a) = &x.agents {
+                    let wide = ui.available_width();
+                    let r = egui::Panel::right(ui.scope_id().with("agents")).frame(egui::Frame::new().fill(ui.visuals().panel_fill)).default_size(330.0).size_range(240.0..=(wide - 200.0).clamp(250.0, 560.0)).show(ui, |ui| crate::agents::ui(ui, a)).inner;
+                    match r {
+                        Some(crate::agents::Do::Open { name, command }) => self.out.push(Request::Run { name, command }),
+                        Some(crate::agents::Do::Look) => { x.terminal_on = true; x.open(&self.c, look); if let Some((_, v)) = &mut x.terminal { v.focus() } }
+                        None => {}
+                    }
+                }
+                x.ui(ui, self.id, &self.c, look);
+            }
             Some(Session::Telnet(s, v)) => { let (o, size) = terminal_look(&self.c, look); v.ui(ui, &s.console, &o, size) }
             Some(Session::Files(f)) => f.ui(ui, self.id, &self.c.host, &look.files),
             Some(Session::Rdp(s, v, card)) => {
@@ -480,6 +504,14 @@ impl Tab {
                 Some(Session::Ssh(x)) => {
                     let ftp = self.c.protocol == Protocol::Sftp;
                     let (on, g, t, help) = if ftp { (x.terminal_on, icon::TERMINAL_WINDOW, "Terminal", "Show or hide a terminal on this server") } else { (x.files_on, icon::FOLDERS, "Files", "Show or hide the files of this server (SFTP)") };
+                    if theme::toggle(ui, x.agents_on, icon::ROBOT, if narrow { "" } else { "Agents" }, "Show or hide the AI agents on this server, such as Claude Code").clicked() {
+                        x.agents_on = !x.agents_on;
+                        if x.agents.is_none() {
+                            let (s, ctx, window) = (Arc::downgrade(&x.s), ui.ctx().clone(), self.window.clone());
+                            x.agents = Some(Agents::start(&x.rt, move || s.upgrade().map(|s| s.access()), move || ctx.request_repaint_of(*window.lock().expect("lock"))));
+                        }
+                        if let Some((_, v)) = &mut x.terminal { v.focus() }
+                    }
                     if theme::toggle(ui, on, g, if narrow { "" } else { t }, help).clicked() {
                         if ftp { x.terminal_on = !on } else { x.files_on = !on }
                         x.editing = false;

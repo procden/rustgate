@@ -126,10 +126,12 @@ impl App {
         self.splits.push(Split::new(&tabs, shape));
     }
 
-    fn duplicate(&mut self, ctx: &egui::Context, id: u64) -> Option<u64> {
+    /// `run` is the name of the new tab and what is typed there first. The saved connection keeps its own.
+    fn duplicate(&mut self, ctx: &egui::Context, id: u64, run: Option<(String, String)>) -> Option<u64> {
         let c = self.slot(id)?.tab().c.clone();
         let c = self.find(&c.id).unwrap_or(c);
-        let tab = self.slot(id)?.tab().duplicate(c);
+        let mut tab = self.slot(id)?.tab().duplicate(c);
+        tab.run = run;
         let new = tab.id;
         let at = self.slots.iter().position(|s| s.id == id).map_or(self.slots.len(), |i| i + 1);
         self.slots.insert(at, Slot { id: new, tab: Arc::new(Mutex::new(tab)), window: None });
@@ -258,7 +260,12 @@ impl App {
             Request::Detach => self.detach(ctx, id, None, false),
             Request::Attach => self.attach(ctx, id),
             Request::Alone => { let rest = self.group(id).into_iter().find(|t| *t != id); self.alone(id); if self.active == Some(id) { self.active = rest } }
-            Request::Duplicate => { self.duplicate(ctx, id); }
+            Request::Duplicate => { self.duplicate(ctx, id, None); }
+            Request::Run { name, command } => { self.duplicate(ctx, id, Some((name, command))); }
+            Request::News(text) => {
+                self.toasts.info(text);
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+            }
             Request::Send(what) => {
                 if self.slots[i].window.is_some() { Self::raise(ctx, ViewportId::ROOT) }
                 if let Some(from) = self.end(id) { self.send = Some(Send::new(from, what)) }
@@ -724,7 +731,7 @@ impl App {
             Command::Disconnect => tab(self, &Tab::disconnect),
             Command::CloseTab => if let Some(id) = shown { self.close(ctx, &[id]) },
             Command::CloseAll => self.close(ctx, &self.slots.iter().filter(|s| s.window.is_none()).map(|s| s.id).collect::<Vec<_>>()),
-            Command::Duplicate => if let Some(id) = shown { self.duplicate(ctx, id); },
+            Command::Duplicate => if let Some(id) = shown { self.duplicate(ctx, id, None); },
             Command::Columns => self.arrange(Shape::Columns),
             Command::Rows => self.arrange(Shape::Rows),
             Command::Grid => self.arrange(Shape::Grid),
@@ -874,8 +881,8 @@ impl App {
                 if self.look().confirm && self.busy(&ids) > 0 { self.ask = Some(Ask::Close(ids)) } else { self.close_now(&ctx, &ids) }
             }
             Some(Do::Reconnect(id)) => { if self.slot(id).is_some_and(|s| s.window.is_none()) { self.active = Some(id) } self.connect(&ctx, id) }
-            Some(Do::Again(id)) => { self.duplicate(&ctx, id); }
-            Some(Do::AgainBeside(id)) => if let Some(new) = self.duplicate(&ctx, id) { self.beside(new, id, Side::Right) },
+            Some(Do::Again(id)) => { self.duplicate(&ctx, id, None); }
+            Some(Do::AgainBeside(id)) => if let Some(new) = self.duplicate(&ctx, id, None) { self.beside(new, id, Side::Right) },
             Some(Do::Beside(id, other, side)) => self.beside(id, other, side),
             Some(Do::Arrange(shape)) => self.arrange(shape),
             Some(Do::Alone(id)) => self.answer(&ctx, id, Request::Alone),

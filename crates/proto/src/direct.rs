@@ -98,10 +98,10 @@ impl Show {
 }
 
 /// `text` as one word for a shell.
-fn quoted(text: &str) -> String { format!("'{}'", text.replace('\'', r"'\''")) }
+pub(crate) fn quoted(text: &str) -> String { format!("'{}'", text.replace('\'', r"'\''")) }
 
 /// Runs a script and returns what it writes. `None` if the session broke.
-async fn sh(site: &Site, script: &str, input: &[u8]) -> Result<Option<String>> {
+pub(crate) async fn sh(site: &Site, script: &str, input: &[u8]) -> Result<Option<String>> {
     let work = async {
         let Ok(mut ch) = site.main.channel_open_session().await else { return if site.main.is_closed() { Ok(None) } else { bail!("the server does not let programs be started") } };
         // Whatever shell the account has, this one is known.
