@@ -20,7 +20,7 @@ A remote connection manager for Windows and Linux, written in Rust. One program 
 
 ## Status
 
-Version 0.6, an early build. **The Windows program has been compiled but not yet tested by its developers on Windows**, so try it on machines that do not matter first.
+Version 0.6, an early build. The automatic tests pass on Windows and Linux, and the program is started on both before every release. **It has not yet been tested against real Windows servers**, only against a small test server, so try it on machines that do not matter first.
 
 Tested on Linux: SSH, SFTP, tunnels and jump hosts against a real OpenSSH server; FTP against Pure-FTPd, ProFTPD and vsftpd; MikroTik against real RouterOS 7.25.3 and 6.49.17 in virtual machines; RDP with downloads, shared folders and changes of resolution, VNC, Telnet and the MikroTik API against small test servers. The interface was tested under Linux too. No real Windows host, RD Gateway, VNC product or physical MikroTik device has been tried by the developers. H.264, sound, copying files with Ctrl+V, the RD Gateway, the SSH agent and Wake on LAN are built in but untested. Imports were tested with passwords written by the real mRemoteNG; the RDM and WinBox formats are not documented by their makers and were tested only with files made for the tests.
 

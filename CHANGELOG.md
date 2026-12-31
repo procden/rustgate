@@ -6,7 +6,6 @@
 - RustGate for Linux, as an AppImage.
 - Files go from one open connection to another, in any direction between SSH, SFTP, FTP and remote desktops: **Send to…** in a file pane and on copied files of a remote desktop, or drag them between sessions side by side. They pass through this computer, and go on after a connection broke. **Move** deletes the originals only when everything has arrived.
 - Files of this computer can be sent to a remote desktop with **Send**, or by dropping them on it, and are pasted there with Ctrl+V.
-
 - A built-in font for Persian and Arabic in terminals, Vazir Code, in which every letter fills its cell exactly.
 - Terminal: a double click selects a whole web address, Shift and a click extend the selection, Alt marks a block, and the text scrolls while the mouse is above or below it.
 - Terminal: settings to start Persian lines at the right edge, and to keep the mouse for selecting text.
