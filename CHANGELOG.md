@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
 ### Added
 - **Agents** above a terminal lists the AI agents on that server: Claude Code, Codex, Gemini CLI, OpenCode, Aider, Goose, Cursor, Copilot, Amp and Qwen Code. Those that need you come first, then those that work and those that are ready, with the model, the length of the conversation and the cost. Claude Code and Codex tell what they do; the others only that they run. One click leads to an agent in tmux, screen, the background or the same tab. Only the account you signed in with is looked at, over the open connection.

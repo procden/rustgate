@@ -9,6 +9,7 @@ A remote connection manager for Windows and Linux, written in Rust. One program 
 - **Everything in one window:** tabs, side by side, full screen or windows of their own.
 - **Files straight from one server to the other,** also between SSH and remote desktops. If they cannot reach each other, the files go through your computer.
 - **Edit before you send:** open a half-typed command in a text field, or a file on the server in an editor with colours.
+- **Your AI agents in view:** Claude Code, Codex and others on your servers, with what they do and how much of your plan is used. A tab stands out when one needs you or has finished.
 - **Persian, Arabic and Hebrew** in terminals and in the editor, in the right order and joined.
 - **MikroTik through the WinBox port alone,** with tables and a terminal.
 - **Moving in is easy:** imports from Remote Desktop Manager, mRemoteNG, WinBox, PuTTY and more.
@@ -35,9 +36,11 @@ A remote connection manager for Windows and Linux, written in Rust. One program 
 
 ## Status
 
-Version 0.7, an early build. The automatic tests pass on Windows and Linux, and the program is started on both before every release. **It has been tested little against real Windows servers:** the automatic tests sign in to two desktops of one Windows Server 2025 and copy files between them. So try it on machines that do not matter first.
+Version 0.8, an early build. The automatic tests pass on Windows and Linux, and the program is started on both before every release. **It has been tested little against real Windows servers:** the automatic tests sign in to two desktops of one Windows Server 2025 and copy files between them. So try it on machines that do not matter first.
 
 Tested on Linux: SSH, SFTP, tunnels and jump hosts against a real OpenSSH server; FTP against Pure-FTPd, ProFTPD and vsftpd; MikroTik against real RouterOS 7.25.3 and 6.49.17 in virtual machines; RDP with downloads, shared folders and changes of resolution, VNC, Telnet and the MikroTik API against small test servers. The interface was tested under Linux too. Straight copies from server to server were tested between SSH servers and between those two Windows desktops, but not yet between SSH and a remote desktop, nor between Windows servers in different networks. No RD Gateway, VNC product or physical MikroTik device has been tried by the developers. H.264, sound, copying files with Ctrl+V, the RD Gateway, the SSH agent and Wake on LAN are built in but untested. Imports were tested with passwords written by the real mRemoteNG; the RDM and WinBox formats are not documented by their makers and were tested only with files made for the tests.
+
+The list of AI agents and their access to your computer were tested mostly with stand-ins for the agents. Letting a Codex session in has not been tried with the real program.
 
 ## Installing and updating
 
