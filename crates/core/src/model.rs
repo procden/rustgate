@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -474,18 +474,25 @@ impl Default for TerminalSettings {
 }
 
 /// What to tell about AI agents on servers. Nothing, unless the user wants it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentSettings {
     /// Tell when one needs an answer.
     pub waiting: bool,
     /// Tell when one has finished.
     pub done: bool,
+    /// Mark the tab in both cases.
+    pub marks: bool,
 }
 
+impl Default for AgentSettings { fn default() -> Self { Self { waiting: false, done: false, marks: true } } }
+
 impl AgentSettings {
-    /// Whether agents have to be watched on every server, also before their list is opened.
+    /// Whether the desktop tells of them.
     pub fn any(self) -> bool { self.waiting || self.done }
+
+    /// Whether agents have to be watched on every server, also before their list is opened.
+    pub fn watched(self) -> bool { self.any() || self.marks }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -539,6 +546,44 @@ pub struct Visit {
     pub error: Option<String>,
 }
 
+/// How much AI agents may do on this computer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Trust {
+    /// Reads in the chosen folders.
+    Read,
+    /// The user agrees to every change and every command.
+    #[default]
+    Ask,
+    /// Asks only before commands that look dangerous.
+    Auto,
+    /// Never asks, and is not bound to folders.
+    Full,
+}
+
+/// One session of an agent that may use this computer. It is known by its key.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Guest {
+    pub id: String,
+    pub key: String,
+    pub name: String,
+    /// As the agent itself counts its conversations. Empty until it is seen.
+    pub conversation: String,
+}
+
+/// The access of agents to this computer that comes back with each connection to a server.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Reach {
+    /// Name of the socket on the server.
+    pub socket: String,
+    pub folders: Vec<PathBuf>,
+    pub trust: Trust,
+    /// Goes on while RustGate is locked.
+    pub unattended: bool,
+    pub guests: Vec<Guest>,
+}
+
 /// What an AI agent on a server did on this computer, or wanted to do.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -575,6 +620,8 @@ pub struct Database {
     pub history: Vec<Visit>,
     /// What AI agents did on this computer, newest last.
     pub deeds: Vec<Deed>,
+    /// What agents may do here for good, by the connection.
+    pub reach: BTreeMap<String, Reach>,
     /// Starting values for new connections of each kind.
     pub templates: BTreeMap<Protocol, Connection>,
     /// Connections open when the program was last used.
@@ -772,7 +819,10 @@ impl Database {
         let keep = u64::from(self.settings.trash_days) * 86_400;
         let before = self.trash.len();
         self.trash.retain(|d| now.saturating_sub(d.at) <= keep);
-        before != self.trash.len()
+        // Whoever deletes a connection does not want agents to come through it when it is restored.
+        let open = self.reach.len();
+        self.reach.retain(|id, _| self.connections.iter().any(|c| c.id == *id));
+        before != self.trash.len() || open != self.reach.len()
     }
 
     pub fn remember(&mut self, v: Visit) {

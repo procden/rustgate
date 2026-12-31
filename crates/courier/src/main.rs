@@ -9,7 +9,7 @@ fn main() -> std::process::ExitCode {
     let (what, dir) = match args.as_slice() {
         [v] if v == "version" => { println!("{}", rustgate_courier::VERSION); return 0.into() }
         #[cfg(unix)]
-        [v] if v == "mcp" => return match rustgate_courier::mcp::run() { Ok(()) => 0.into(), Err(e) => { eprintln!("{e:#}"); 1.into() } },
+        [v, id] if v == "mcp" => return match rustgate_courier::mcp::run(&id.to_string_lossy()) { Ok(()) => 0.into(), Err(e) => { eprintln!("{e:#}"); 1.into() } },
         [what, dir] => (what.to_string_lossy().into_owned(), PathBuf::from(dir)),
         _ => { eprintln!("RustGate starts this program by itself, to copy files between two servers or to look for AI agents."); return 2.into() }
     };

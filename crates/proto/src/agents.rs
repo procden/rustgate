@@ -4,10 +4,10 @@
 
 use std::{collections::HashMap, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, time::{Duration, SystemTime, UNIX_EPOCH}};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::{runtime, sync::Notify, time::Instant};
 
-use crate::{Task, desktop::{self, Caller}, direct::{Machine, quoted, sh}, meter::{self, Account, Told}, rdp::Desk, ssh::Access, work::Keep};
+use crate::{Task, desktop::{self, Caller}, direct::{Machine, quoted, sh}, meter::{self, Account, Told}, rdp::Desk, ssh::Access, work::{self, Keep}};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind { Claude, Codex, Gemini, OpenCode, Aider, Goose, Cursor, Copilot, Amp, Qwen }
@@ -19,6 +19,9 @@ impl Kind {
             "goose" => Self::Goose, "cursor-agent" => Self::Cursor, "copilot" => Self::Copilot, "amp" => Self::Amp, "qwen" => Self::Qwen, _ => return None,
         })
     }
+
+    /// Whether RustGate knows how to give a single session of it more tools.
+    pub fn takes(self) -> bool { matches!(self, Self::Claude | Self::Codex) }
 
     /// What starts it.
     pub fn program(self) -> &'static str {
@@ -102,6 +105,40 @@ impl Agent {
             (Place::Nowhere, Kind::Claude, Some(s), _) => format!("cd {} && claude --resume {}", quoted(&self.folder), quoted(s)),
             _ => return None,
         })
+    }
+
+    /// Whether this session can be given a way to this computer.
+    pub fn takes(&self) -> bool { self.kind.takes() && self.session.is_some() && self.place != Place::Desktop }
+
+    /// Goes on with this session so that it can use this computer. Agents learn of such things only when they start,
+    /// and two programs must not write into one conversation: so this is a copy as long as the session runs.
+    pub fn with(&self, pass: &Pass, keep: Option<Keep>, name: &str) -> Option<String> {
+        let (s, runs) = (self.session.as_ref().filter(|_| self.takes())?, self.pid.is_some());
+        let mut words = vec![format!("\"$(command -v {})\"", self.kind.program())];
+        match self.kind {
+            Kind::Codex => { words.extend(pass.words(self.kind)); words.extend([if runs { "fork" } else { "resume" }.into(), quoted(s)]) }
+            _ => { words.extend(["--resume".into(), quoted(s)]); if runs { words.push("--fork-session".into()) } words.extend(pass.words(self.kind)) }
+        }
+        // What was kept running before is kept running again.
+        Some(format!("cd {} && {}", quoted(&self.folder), work::kept(keep.filter(|_| matches!(self.place, Place::Tmux { .. } | Place::Screen { .. })), name, &words.join(" "))))
+    }
+}
+
+/// What lets one session use this computer: where the helper is, and which session it stands for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pass { pub dir: String, pub id: String }
+
+impl Pass {
+    /// Given to the agent as it starts. Nothing is written into its settings, so other sessions do not learn of it.
+    pub(crate) fn words(&self, kind: Kind) -> Vec<String> {
+        let (program, args) = (format!("{}/rustgate-mcp", self.dir), json!(["mcp", self.id]));
+        match kind {
+            // RustGate itself asks the user where that is wanted, so the agent does not ask once more.
+            Kind::Claude => vec!["--allowedTools".into(), "mcp__rustgate".into(), "--mcp-config".into(), quoted(&json!({"mcpServers": {"rustgate": {"command": program, "args": args}}}).to_string())],
+            // A question may stay open for some minutes, and a command may take long.
+            Kind::Codex => [format!("command={}", json!(program)), format!("args={args}"), "default_tools_approval_mode=\"approve\"".into(), "tool_timeout_sec=1000".into()].iter().flat_map(|v| ["-c".into(), quoted(&format!("mcp_servers.rustgate.{v}"))]).collect(),
+            _ => vec![],
+        }
     }
 }
 

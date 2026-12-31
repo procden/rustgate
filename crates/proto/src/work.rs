@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result, bail};
 
 use rustgate_courier::Wish;
 
-use crate::{desktop::Caller, direct::{quoted, sh}, ssh::Access};
+use crate::{agents::{Kind, Pass}, desktop::Caller, direct::{quoted, sh}, ssh::Access};
 
 /// Where the agents are.
 pub enum Reach { Server(Access), Desktop(Caller) }
@@ -100,12 +100,17 @@ fn body(told: &str) -> String {
 }
 
 /// The command that starts an agent so that it goes on when the connection ends.
-pub fn start(program: &str, folder: &str, keep: Option<Keep>, name: &str) -> String {
+pub fn start(kind: Kind, folder: &str, keep: Option<Keep>, name: &str, pass: Option<&Pass>) -> String {
     // A folder may begin at the home folder, which only the shell knows.
     let folder = match folder.trim() { "" | "~" => "~".into(), f => f.strip_prefix("~/").map_or_else(|| quoted(f), |rest| format!("~/{}", quoted(rest))) };
+    let words = [format!("\"$(command -v {})\"", kind.program())].into_iter().chain(pass.map_or(vec![], |p| p.words(kind))).collect::<Vec<_>>().join(" ");
+    format!("cd {folder} && {}", kept(keep, name, &words))
+}
+
+/// Runs a command in what keeps it running.
+pub(crate) fn kept(keep: Option<Keep>, name: &str, words: &str) -> String {
     let name = quoted(&name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).take(40).collect::<String>());
-    let program = format!("\"$(command -v {program})\"");
-    format!("cd {folder} && {}", match keep { Some(Keep::Tmux) => format!("tmux new-session -s {name} {program}"), Some(Keep::Screen) => format!("screen -S {name} {program}"), None => program })
+    match keep { Some(Keep::Tmux) => format!("tmux new-session -s {name} {words}"), Some(Keep::Screen) => format!("screen -S {name} {words}"), None => words.into() }
 }
 
 /// Opens a window with an agent on a desktop.
@@ -118,12 +123,28 @@ pub enum Keep { Tmux, Screen }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::{Agent, Place, State};
 
     #[test]
     fn starts_agents_that_stay() {
-        assert_eq!(start("claude", "~/my shop", Some(Keep::Tmux), "my shop.1"), "cd ~/'my shop' && tmux new-session -s 'my-shop-1' \"$(command -v claude)\"");
-        assert_eq!(start("codex", "/srv/it's", Some(Keep::Screen), "a"), r#"cd '/srv/it'\''s' && screen -S 'a' "$(command -v codex)""#);
-        assert_eq!(start("claude", " ", None, "a"), "cd ~ && \"$(command -v claude)\"");
+        assert_eq!(start(Kind::Claude, "~/my shop", Some(Keep::Tmux), "my shop.1", None), "cd ~/'my shop' && tmux new-session -s 'my-shop-1' \"$(command -v claude)\"");
+        assert_eq!(start(Kind::Codex, "/srv/it's", Some(Keep::Screen), "a", None), r#"cd '/srv/it'\''s' && screen -S 'a' "$(command -v codex)""#);
+        assert_eq!(start(Kind::Claude, " ", None, "a", None), "cd ~ && \"$(command -v claude)\"");
+    }
+
+    #[test]
+    fn lets_only_one_session_in() {
+        let p = Pass { dir: "/home/a b/x".into(), id: "7f".into() };
+        assert_eq!(start(Kind::Claude, "/srv", None, "a", Some(&p)), r#"cd '/srv' && "$(command -v claude)" --allowedTools mcp__rustgate --mcp-config '{"mcpServers":{"rustgate":{"command":"/home/a b/x/rustgate-mcp","args":["mcp","7f"]}}}'"#);
+        let mut a = Agent { kind: Kind::Codex, name: "Shop".into(), folder: "/srv".into(), state: State::Idle, place: Place::Nowhere, started: 0, since: None, pid: None, session: Some("s-1".into()), id: None, usage: None };
+        let codex = r#"cd '/srv' && "$(command -v codex)" -c 'mcp_servers.rustgate.command="/home/a b/x/rustgate-mcp"' -c 'mcp_servers.rustgate.args=["mcp","7f"]' -c 'mcp_servers.rustgate.default_tools_approval_mode="approve"' -c 'mcp_servers.rustgate.tool_timeout_sec=1000'"#;
+        assert_eq!(a.with(&p, None, "x").unwrap(), format!("{codex} resume 's-1'"));
+        a.pid = Some(4);
+        assert_eq!(a.with(&p, Some(Keep::Tmux), "x").unwrap(), format!("{codex} fork 's-1'"));
+        (a.kind, a.place) = (Kind::Claude, Place::Tmux { pane: "%1".into(), session: "0".into() });
+        assert!(a.with(&p, Some(Keep::Tmux), "x").unwrap().starts_with(r#"cd '/srv' && tmux new-session -s 'x' "$(command -v claude)" --resume 's-1' --fork-session --allowedTools"#));
+        a.kind = Kind::Gemini;
+        assert_eq!((a.takes(), a.with(&p, None, "x")), (false, None));
     }
 
     #[cfg(target_os = "linux")]

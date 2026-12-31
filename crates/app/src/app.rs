@@ -261,6 +261,10 @@ impl App {
             if s.window.is_none() || hidden { t.poll(ctx, visible == Some(s.id), &look) }
             asked.extend(t.out.drain(..).map(|r| (s.id, r)));
         }
+        // Whatever is in front of the user needs no mark.
+        if !look.locked && let Some(v) = visible && ctx.input(|i| i.viewport().focused == Some(true)) {
+            for id in self.group(v) { if let Some(s) = self.slot(id) && s.window.is_none() { s.tab().looked() } }
+        }
         for (id, r) in asked { self.answer(ctx, id, r) }
         if let Some(e) = self.notifier.as_ref().and_then(Notifier::problem) { self.toasts.error(format!("The desktop did not show the notification: {e}")) }
         if let Some(id) = self.notifier.as_ref().and_then(Notifier::clicked) { self.lead_to(ctx, id) }
@@ -298,13 +302,15 @@ impl App {
         let look = self.look();
         let Some(s) = self.slot(id) else { return };
         let window = s.window.as_ref().map_or(ViewportId::ROOT, |w| w.id);
-        let server = s.tab().c.display_name().to_owned();
+        let server = s.tab().server.clone();
         let front = ctx.input(|i| i.raw.viewports.values().any(|v| v.focused == Some(true)));
         if !front {
-            if look.agents.waiting { self.notify(ctx, Notice { title: "An AI agent asks to change a file".into(), text: format!("From {server}"), key: format!("{id} asks"), tab: id }) }
+            if look.agents.waiting { self.notify(ctx, Notice { title: "An AI agent asks you something".into(), text: format!("From {server}"), key: format!("{id} asks"), tab: id }) }
             ctx.send_viewport_cmd_to(window, ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        } else if self.settings.is_none() && self.active.is_some_and(|t| self.group(t).iter().filter_map(|t| self.slot(*t)).any(|x| x.id != id && x.tab().c.id == s.tab().c.id)) {
+            // Another tab of the same server shows it.
         } else if window == ViewportId::ROOT && (self.settings.is_some() || self.active.is_none_or(|t| !self.group(t).contains(&id))) {
-            self.toasts.info(format!("An AI agent on {server} asks to change a file on this computer. The question is in its tab"));
+            self.toasts.info(format!("An AI agent on {server} asks for something on this computer. The question is in its tab"));
         }
     }
 
@@ -333,6 +339,16 @@ impl App {
             Request::Run { name, command } => { self.duplicate(ctx, id, Some((name, command))); }
             Request::News(a) => self.news(ctx, id, &a),
             Request::Asked => self.asked(ctx, id),
+            Request::Recall => if let Some(v) = &self.vault { let r = v.db.reach.get(&self.slots[i].tab().c.id).cloned(); self.slots[i].tab().recall(r) },
+            Request::Lasting(r) => {
+                let c = self.slots[i].tab().c.id.clone();
+                let Some(v) = &mut self.vault else { return };
+                match r {
+                    Some(r) if v.db.find(&c).is_some() => if v.db.reach.insert(c, r.clone()) != Some(r) { self.save() },
+                    Some(_) => self.toasts.info("Save this connection first if the access is to come back with it"),
+                    None => if v.db.reach.remove(&c).is_some() { self.save() }
+                }
+            }
             Request::Did => { let d = self.slots[i].tab().deeds(); self.deeds.extend(d); self.remember_visits() }
             Request::Tell(a) => if let Some(v) = &mut self.vault {
                 v.db.settings.agents = a;
@@ -892,9 +908,13 @@ impl App {
                         let mut places = vec![];
                         let mut dropped = None;
                         let group = self.active.map(|id| self.group(id)).unwrap_or_default();
+                        let marks = self.look().agents.marks;
+                        // An agent in the terminal of one tab is no reason to mark the others of that server.
+                        let own: Vec<(u64, String, Vec<u32>)> = if marks { self.slots.iter().map(|s| { let t = s.tab(); (s.id, t.c.id.clone(), t.own_agents()) }).collect() } else { vec![] };
                         for (n, s) in self.slots.iter().enumerate() {
                             let t = s.tab();
-                            let (r, close) = ui.push_id(s.id, |ui| tab_button(ui, &t, Some(s.id) == self.active && s.window.is_none() && self.settings.is_none(), group.contains(&s.id), s.window.is_some())).inner;
+                            let mark = if marks { t.mark(&own.iter().filter(|o| o.0 != s.id && o.1 == t.c.id).flat_map(|o| o.2.iter().copied()).collect::<Vec<_>>()) } else { None };
+                            let (r, close) = ui.push_id(s.id, |ui| tab_button(ui, &t, mark.as_ref(), Some(s.id) == self.active && s.window.is_none() && self.settings.is_none(), group.contains(&s.id), s.window.is_some())).inner;
                             places.push(r.rect);
                             if Some(s.id) == self.active && !ui.input(|i| i.pointer.any_down()) && !ui.clip_rect().contains_rect(r.rect) && ui.data(|d| d.get_temp::<u64>(egui::Id::unique("last tab"))) != Some(s.id) { r.scroll_to_me(None) }
                             if close || r.middle_clicked() { act = Some(Do::Close(vec![s.id])) }
@@ -1185,26 +1205,40 @@ fn visit(t: &Tab, seconds: u64, error: Option<String>) -> Visit {
 fn moved(n: usize, to: &str) -> String { format!("{} moved to {}", if n == 1 { "Connection".into() } else { format!("{n} connections") }, if to.is_empty() { "the top level" } else { to }) }
 
 /// One tab of the strip, and whether its close button was pressed.
-fn tab_button(ui: &mut Ui, t: &Tab, on: bool, seen: bool, away: bool) -> (egui::Response, bool) {
+fn tab_button(ui: &mut Ui, t: &Tab, mark: Option<&crate::agents::Mark>, on: bool, seen: bool, away: bool) -> (egui::Response, bool) {
     let name = t.c.display_name();
     let v = ui.visuals().clone();
     let color = if on { v.strong_text_color() } else if t.is_open() { v.text_color() } else { v.weak_text_color() };
     let text = theme::name(name, 14.0, Some(color)).into_galley(ui, Some(egui::TextWrapMode::Truncate), 170.0, egui::TextStyle::Button);
-    let width = text.size().x + if away { 60.0 } else { 74.0 };
+    let sign = if mark.is_some() { 22.0 } else { 0.0 };
+    let width = text.size().x + sign + if away { 60.0 } else { 74.0 };
     let (rect, r) = ui.allocate_exact_size(egui::vec2(width, 34.0), egui::Sense::click_and_drag());
-    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, name));
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, mark.map_or_else(|| name.to_owned(), |m| format!("{name}. {}", m.text))));
     let p = ui.painter();
     // The tab in use is tinted and framed, so that it stands out in every row of tabs.
     let tint = |by| v.panel_fill.lerp_to_gamma(theme::ACCENT, by);
     p.rect_filled(rect, 8.0, if on { tint(if v.dark_mode { 0.26 } else { 0.18 }) } else if r.hovered() { v.widgets.hovered.weak_bg_fill } else if seen { tint(0.08) } else { v.faint_bg_color });
     if on || r.has_focus() { p.rect_stroke(rect, 8.0, (if on { 1.5 } else { 1.0 }, theme::ACCENT), egui::StrokeKind::Inside); }
+    if let Some(m) = mark {
+        let color = if m.waits { theme::warn(ui) } else { theme::ok(ui) };
+        if m.fresh {
+            // It swells a few times when it begins, and then stays as it is.
+            let (now, id) = (ui.input(|i| i.time), r.id.with("mark"));
+            let began = ui.data_mut(|d| { let x = d.get_temp_mut_or_insert_with(id, || (m.waits, now)); if x.0 != m.waits { *x = (m.waits, now) } x.1 });
+            let age = (now - began) as f32;
+            let swell = if age < 4.8 && ui.style().animation_time > 0.0 { ui.ctx().request_repaint_after(Duration::from_millis(33)); (age * std::f32::consts::TAU / 1.6).sin().abs() } else { 0.0 };
+            p.rect_filled(rect, 8.0, v.panel_fill.lerp_to_gamma(color, (if v.dark_mode { 0.34 } else { 0.24 }) + 0.22 * swell));
+            p.rect_stroke(rect, 8.0, (2.0, color), egui::StrokeKind::Inside);
+        } else { ui.data_mut(|d| d.remove::<(bool, f64)>(r.id.with("mark"))) }
+        p.text(egui::pos2(rect.left() + 36.0, rect.center().y), egui::Align2::LEFT_CENTER, if m.waits { icon::BELL_RINGING } else { icon::CHECK_CIRCLE }, egui::FontId::proportional(17.0), color);
+    } else { ui.data_mut(|d| d.remove::<(bool, f64)>(r.id.with("mark"))) }
     // The user's own mark, or the accent under the tab in front.
     if let Some(c) = theme::mark(ui, t.c.color).or(on.then_some(theme::ACCENT)).or(seen.then_some(theme::ACCENT.gamma_multiply(0.45))) { p.rect_filled(egui::Rect::from_min_max(rect.left_bottom() + egui::vec2(9.0, -3.0), rect.right_bottom() - egui::vec2(9.0, 0.5)), 1.5, c); }
     let y = rect.center().y;
     let tint = theme::protocol(ui, t.c.protocol);
     p.text(egui::pos2(rect.left() + 11.0, y), egui::Align2::LEFT_CENTER, if away { icon::ARROW_SQUARE_OUT } else { theme::protocol_icon(t.c.protocol) }, egui::FontId::proportional(16.0), if t.is_open() { tint } else { v.weak_text_color() });
     if !matches!(t.state, State::Closed(None)) { p.circle(egui::pos2(rect.left() + 26.0, y + 7.0), 3.5, t.color(ui), (1.0, v.panel_fill)); }
-    p.galley(egui::pos2(rect.left() + 36.0, y - text.size().y / 2.0), text, color);
+    p.galley(egui::pos2(rect.left() + 36.0 + sign, y - text.size().y / 2.0), text, color);
     let mut close = false;
     if !away {
         let at = egui::Rect::from_center_size(egui::pos2(rect.right() - 17.0, y), egui::vec2(24.0, 24.0));
@@ -1217,6 +1251,7 @@ fn tab_button(ui: &mut Ui, t: &Tab, on: bool, seen: bool, away: bool) -> (egui::
     let state = match &t.state { State::Connecting(_) => "Connecting", State::Connected => "Connected", State::Closed(_) => "Disconnected" };
     let r = if r.dragged() { r } else { r.on_hover_ui(|ui| {
         ui.strong(name);
+        if let Some(m) = mark { ui.label(RichText::new(&m.text).color(if m.waits { theme::warn(ui) } else { theme::ok(ui) })); }
         ui.label(t.c.address());
         ui.weak(if away { format!("{state}, in its own window") } else { format!("{state}. Double-click for full screen. Drag it onto another session to show both, or down for its own window.") });
     }) };

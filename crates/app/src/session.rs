@@ -87,6 +87,10 @@ pub enum Request {
     Asked,
     /// Agents did something here that is to be written down.
     Did,
+    /// Asks the vault for the access of agents that comes back with this connection.
+    Recall,
+    /// Keeps that access in the vault, or forgets it there.
+    Lasting(Option<rustgate_core::model::Reach>),
     /// What to tell about agents from now on.
     Tell(AgentSettings),
     /// Asks which connection these files of this one go to.
@@ -105,6 +109,8 @@ pub enum Request {
 pub struct Tab {
     pub id: u64,
     pub c: Connection,
+    /// The name of the connection, which is not that of the tab when it was opened for an agent.
+    pub server: String,
     pub state: State,
     /// When the last attempt got as far as a session.
     since: Option<Instant>,
@@ -112,6 +118,7 @@ pub struct Tab {
     prompt: Option<(Prompt, Vec<String>)>,
     /// Before the session, so that it can still tidy up on the server when the tab goes away.
     panel: Panel,
+    seen: crate::agents::Seen,
     session: Option<Session>,
     events: Option<Receiver<Event>>,
     /// User name and password typed for this tab only. Never written to the vault.
@@ -153,7 +160,7 @@ impl Tab {
     pub fn new(c: Connection) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
-            id: NEXT.fetch_add(1, Ordering::Relaxed), c, state: State::Connecting("Connecting".into()), since: None, untrusted: None, prompt: None, session: None, panel: Panel::default(), events: None, entered: None, left: vec![], left_rdp: Left::default(), form: None,
+            id: NEXT.fetch_add(1, Ordering::Relaxed), server: c.display_name().to_owned(), c, state: State::Connecting("Connecting".into()), since: None, untrusted: None, prompt: None, session: None, panel: Panel::default(), seen: crate::agents::Seen::default(), events: None, entered: None, left: vec![], left_rdp: Left::default(), form: None,
             window: Arc::new(Mutex::new(ViewportId::ROOT)), out: vec![], run: None, retry: None, tries: 0, bar_until: Instant::now(), pinned: false, keep: None, on_top: false, downloads_dir: String::new(), own_offer: None, choosing: None,
         }
     }
@@ -187,6 +194,7 @@ impl Tab {
         (self.state, self.since) = (State::Connecting("Connecting".into()), None);
         // Drop the old session first, so two never run at once.
         self.end();
+        if self.run.is_none() || self.server.is_empty() { self.server = self.c.display_name().to_owned() }
         if let Some((name, command)) = &self.run { (self.c.name, self.c.ssh.command) = (name.clone(), command.clone()) }
         let mut c = self.c.clone();
         let entered = self.entered.is_some();
@@ -254,6 +262,18 @@ impl Tab {
     /// Whether the terminal is on screen, in which one of the agents may run.
     pub fn shows_terminal(&self) -> bool { matches!(&self.session, Some(Session::Ssh(x)) if x.terminal_on) }
 
+    /// The user looks at this tab.
+    pub fn looked(&mut self) { if let Some(a) = &self.panel.agents { self.seen.looked(&a.view().agents) } }
+
+    /// The agents in the terminal of this tab.
+    pub fn own_agents(&self) -> Vec<u32> { self.panel.agents.as_ref().map_or(vec![], |a| a.view().agents.iter().filter(|a| a.place == rustgate_proto::agents::Place::Here).filter_map(|a| a.pid).collect()) }
+
+    /// Why this tab should stand out, if it should.
+    pub fn mark(&self, others: &[u32]) -> Option<crate::agents::Mark> {
+        if self.panel.reach.asks() { return Some(crate::agents::Mark { waits: true, fresh: true, text: "An agent asks for something on this computer".into() }) }
+        self.seen.mark(&self.panel.agents.as_ref()?.view().agents, others)
+    }
+
     /// Handles events. Runs for every tab, visible or not.
     pub fn poll(&mut self, ctx: &egui::Context, visible: bool, look: &Look) {
         while let Some(e) = self.events.as_ref().and_then(|e| e.try_recv().ok()) {
@@ -279,7 +299,7 @@ impl Tab {
                     }
                     self.state = State::Closed(why);
                     // The way for agents ends with the connection.
-                    self.panel.reach.stop();
+                    self.panel.reach.leave();
                     // Terminal output stays readable; other views are useless without a connection.
                     match &mut self.session {
                         Some(Session::Ssh(x)) if x.terminal.is_some() => {
@@ -297,12 +317,13 @@ impl Tab {
         self.watch_offer();
         if let Some(found) = self.choosing.as_ref().and_then(|d| d.done()) { self.choosing = None; self.offer_own(&found) }
         if let Some(Session::Ssh(x)) = &mut self.session && let Some(f) = &mut x.files { self.out.extend(f.said.drain(..).map(|(bad, t)| Request::Say(bad, t))) }
-        if self.panel.reach.poll(look.locked) { self.out.push(Request::Asked) }
+        self.look_after_reach(ctx, look);
         if self.panel.reach.is_due() && !look.locked { self.out.push(Request::Did) }
         // On a desktop this does nothing before the user says so.
-        if matches!(self.state, State::Connected) && (self.panel.on || look.agents.any() && self.c.protocol == Protocol::Ssh) { self.watch(ctx) }
+        if matches!(self.state, State::Connected) && (self.panel.on || self.c.protocol == Protocol::Ssh && (look.agents.watched() || self.panel.reach.is_open())) { self.watch(ctx) }
         if let Some(a) = &self.panel.agents {
-            let news = std::mem::take(&mut a.view().news);
+            let news = { let mut v = a.view(); self.seen.tidy(&v.agents); std::mem::take(&mut v.news) };
+            for a in news.iter().filter(|a| a.state != rustgate_proto::agents::State::Waiting) { self.seen.finished(a) }
             self.out.extend(news.into_iter().map(Request::News));
         }
         if let Some(Session::Files(f)) = &mut self.session { self.out.extend(f.said.drain(..).map(|(bad, t)| Request::Say(bad, t))) }
@@ -463,6 +484,26 @@ impl Tab {
         if let Some(z) = self.terminal().and_then(|(_, v)| v.zoom.take()) { self.zoom(z, look) }
     }
 
+    /// Keeps up what sessions of agents may do on this computer.
+    fn look_after_reach(&mut self, ctx: &egui::Context, look: &Look) {
+        if matches!(self.state, State::Connected) && !self.panel.reach.has_link() && let (Some(Session::Ssh(x)), Some(rt)) = (&self.session, &self.panel.rt) {
+            let (s, c, window) = (Arc::downgrade(&x.s), ctx.clone(), self.window.clone());
+            self.panel.reach.connect(&self.c.id, crate::reach::Link {
+                rt: rt.clone(), access: Arc::new(move || s.upgrade().map(|s| s.access())), keep_out: crate::vault_path().parent().map(PathBuf::from).into_iter().collect(),
+                wake: Arc::new(move || { c.request_repaint_of(ViewportId::ROOT); c.request_repaint_of(*window.lock().expect("lock")) }),
+            });
+        }
+        let n = { let v = self.panel.agents.as_ref().map(|a| a.view()); self.panel.reach.poll(look.locked, v.as_ref().map_or(&[], |v| &v.agents)) };
+        if n.asked { self.out.push(Request::Asked) }
+        if n.recall { self.out.push(Request::Recall) }
+        if let Some(k) = n.keep { self.out.push(Request::Lasting(k)) }
+        if let Some(p) = n.problem { self.out.push(Request::Say(true, p)) }
+        self.out.extend(n.run.into_iter().map(|(name, command)| Request::Run { name, command }));
+    }
+
+    /// What the vault has kept about this, after [`Request::Recall`].
+    pub fn recall(&mut self, r: Option<rustgate_core::model::Reach>) { self.panel.reach.recall(r) }
+
     /// Begins to watch the agents at the other end.
     fn watch(&mut self, ctx: &egui::Context) {
         if self.panel.agents.is_some() { return }
@@ -492,13 +533,10 @@ impl Tab {
             wants.extend(egui::Panel::right(ui.scope_id().with("agents")).frame(egui::Frame::new().fill(ui.visuals().panel_fill)).default_size(330.0).size_range(240.0..=(wide - 200.0).clamp(250.0, 560.0)).show(ui, |ui| {
                 // Only OpenSSH has a private way for this, and only there the helper runs.
                 if there.is_none() { egui::Panel::bottom(ui.scope_id().with("reach")).show(ui, |ui| p.reach.card(ui)); }
-                crate::agents::ui(ui, a, look.agents)
+                crate::agents::ui(ui, a, look.agents, &p.reach.guests())
             }).inner);
         }
-        if let Some(s) = &server {
-            let (s, ctx2, window) = (Arc::downgrade(s), ctx.clone(), self.window.clone());
-            p.reach.ui(&ctx, self.c.display_name(), rt, move || s.upgrade().map(|s| s.access()), crate::vault_path().parent().map(PathBuf::from).into_iter().collect(), move || { ctx2.request_repaint_of(ViewportId::ROOT); ctx2.request_repaint_of(*window.lock().expect("lock")) });
-        }
+        if server.is_some() { p.reach.ui(&ctx, &self.server) }
         if p.asking && let Some(yes) = crate::agents::ask(&ctx, self.c.display_name()) { p.asking = false; if yes { a.meter(true) } }
         if let Some(s) = &mut p.start {
             let (open, what) = s.ui(&ctx, a);
@@ -514,6 +552,8 @@ impl Tab {
         if let Some(e) = p.started.lock().expect("lock").take() { self.out.push(Request::Say(true, format!("The agent did not start: {e}"))) }
         for w in wants {
             match w {
+                Do::Admit(l) => p.reach.admit(l),
+                Do::Dismiss(a) => p.reach.dismiss(&a),
                 Do::Open { name, command } => self.out.push(Request::Run { name, command }),
                 Do::There { program, folder } => if let Some(c) = &there {
                     let (c, said, ctx) = (c.clone(), p.started.clone(), ctx.clone());
@@ -532,7 +572,7 @@ impl Tab {
 
     /// The button for them in the bar.
     /// What agents did on this computer since this was called last.
-    pub fn deeds(&mut self) -> Vec<rustgate_core::model::Deed> { let n = self.c.display_name().to_owned(); self.panel.reach.fresh(&n) }
+    pub fn deeds(&mut self) -> Vec<rustgate_core::model::Deed> { self.panel.reach.fresh(&self.c.id, &self.server) }
 
     fn agents_button(&mut self, ui: &mut Ui, narrow: bool) {
         let able = match &self.session { Some(Session::Ssh(_)) => Ok(()), Some(Session::Rdp(..)) => self.direct(), _ => return };
@@ -591,7 +631,7 @@ impl Tab {
         else { ui.label(match &self.state { State::Connecting(s) => s.as_str(), State::Connected => "Connected", State::Closed(_) if self.untrusted.is_some() => "Waiting for your approval", State::Closed(_) => "Disconnected" }); }
         if wide { ui.weak(self.c.address()); }
         if self.terminal().is_some_and(|(s, _)| s.terminal.lock().expect("lock").is_recording()) { theme::chip(ui, "Recording", theme::danger(ui)) }
-        if self.panel.reach.is_open() { theme::chip(ui, "Agents can use this computer", theme::warn(ui)) }
+        if let Some(t) = self.panel.reach.trust() { theme::chip(ui, if t == rustgate_core::model::Trust::Full { "Agents have full access to this computer" } else { "Agents can use this computer" }, if t >= rustgate_core::model::Trust::Auto { theme::danger(ui) } else { theme::warn(ui) }) }
         if !self.encrypted() { theme::chip(ui, "Not encrypted", theme::warn(ui)) }
         if let Some(Session::Ssh(x)) = &self.session { tunnels(ui, x) }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

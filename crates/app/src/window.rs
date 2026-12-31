@@ -57,10 +57,12 @@ impl Inner {
             if ctx.input(|i| !i.events.is_empty()) { s.last_input = Instant::now() }
             s.look.clone()
         };
-        let before = (tab.is_open(), tab.is_busy());
-        tab.poll(&ctx, ctx.input(|i| i.viewport().focused == Some(true)), &look);
+        let state = |t: &crate::session::Tab| (t.is_open(), t.is_busy(), t.mark(&[]));
+        let (before, front) = (state(&tab), ctx.input(|i| i.viewport().focused == Some(true)));
+        tab.poll(&ctx, front, &look);
+        if front && !look.locked { tab.looked() }
         // The main window shows a mark for what is connected.
-        if before != (tab.is_open(), tab.is_busy()) { ctx.request_repaint_of(ViewportId::ROOT) }
+        if before != state(&tab) { ctx.request_repaint_of(ViewportId::ROOT) }
 
         if look.locked { self.cover(ui) } else {
             let top = ctx.memory(|m| m.top_modal_layer().is_some());

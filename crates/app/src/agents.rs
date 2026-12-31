@@ -4,13 +4,16 @@ use egui::{Color32, RichText, Ui, vec2};
 use rustgate_core::model::AgentSettings;
 use rustgate_proto::{agents::{Agent, Agents, Kind, Place, Stage, State}, meter::{Account, Limit, Told}, work::{self, Keep}};
 
-use crate::theme::{self, icon};
+use crate::{reach::{Guests, Launch}, theme::{self, icon}};
 
 pub enum Do {
     /// It runs in the terminal beside this panel.
     Look,
     /// In a new tab.
     Open { name: String, command: String },
+    /// Starts or goes on with a session so that it can use this computer, and takes that away.
+    Admit(Launch),
+    Dismiss(Agent),
     /// In a window of the remote desktop.
     There { program: &'static str, folder: String },
     /// Starts to look for agents on a remote desktop.
@@ -168,10 +171,10 @@ pub fn ask(ctx: &egui::Context, server: &str) -> Option<bool> {
 }
 
 /// What to start, and where.
-pub struct Start { kind: Option<Kind>, folder: String, keep: bool }
+pub struct Start { kind: Option<Kind>, folder: String, keep: bool, /** It may use this computer. */ reach: bool }
 
 impl Start {
-    pub fn new(folder: Option<String>) -> Self { Self { kind: None, folder: folder.unwrap_or_else(|| "~".into()), keep: true } }
+    pub fn new(folder: Option<String>) -> Self { Self { kind: None, folder: folder.unwrap_or_else(|| "~".into()), keep: true, reach: false } }
 
     /// Returns whether it stays open, and what to do.
     pub fn ui(&mut self, ctx: &egui::Context, agents: &Agents) -> (bool, Option<Do>) {
@@ -202,6 +205,7 @@ impl Start {
                 Some(_) => "It ends together with this connection.".into(),
                 None => "This needs tmux or screen, and neither is on this server. The agent ends together with this connection.".into(),
             }).weak()).wrap());
+            if self.kind.is_some_and(Kind::takes) { ui.add_space(4.0); ui.checkbox(&mut self.reach, "It may use this computer").on_hover_text("Only this session. How far it may go is what you choose for this server"); }
             } else { ui.add(egui::Label::new(RichText::new("It opens in a window of its own on that desktop.").weak()).wrap()); }
             ui.add_space(14.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -213,7 +217,8 @@ impl Start {
                     if v.stage.is_some() { out = Some(Do::There { program: k.program(), folder: folder.to_owned() }); return }
                     // The time keeps two of them in one folder apart.
                     let session = format!("{name}-{}", theme::date(jiff::Timestamp::now().as_second(), "%H%M%S"));
-                    out = Some(Do::Open { name: format!("{} · {name}", k.name()), command: work::start(k.program(), folder, v.keep.filter(|_| self.keep), &session) });
+                    let (title, keep) = (format!("{} · {name}", k.name()), v.keep.filter(|_| self.keep));
+                    out = Some(if self.reach && k.takes() { Do::Admit(Launch::New { kind: k, folder: folder.into(), keep, session, name: title }) } else { Do::Open { name: title, command: work::start(k, folder, keep, &session, None) } });
                 }
                 if ui.button("Cancel").clicked() { open = false }
             });
@@ -228,15 +233,48 @@ fn last(folder: &str) -> &str { folder.trim_end_matches(['/', '\\']).rsplit(['/'
 /// The parts of the list, in the order in which they matter.
 const GROUPS: [(State, &str); 4] = [(State::Waiting, "Needs you"), (State::Working, "Working"), (State::Running, "Running"), (State::Idle, "Ready")];
 
-pub fn waiting(agents: &Agents) -> usize { agents.view().agents.iter().filter(|a| a.state == State::Waiting && a.pid.is_some()).count() }
+pub fn waiting(agents: &Agents) -> usize { agents.view().agents.iter().filter(|a| waits(a)).count() }
+
+/// Why a tab stands out.
+#[derive(Clone, PartialEq)]
+pub struct Mark { /** Otherwise something has finished. */ pub waits: bool, /** The user has not been to the tab since. */ pub fresh: bool, pub text: String }
+
+/// What the user has seen of the agents in a tab.
+#[derive(Default)]
+pub struct Seen { waits: Vec<String>, done: Vec<(Option<u32>, String)> }
+
+impl Seen {
+    pub fn finished(&mut self, a: &Agent) { self.done.retain(|d| d.1 != a.name); self.done.push((a.pid, a.name.clone())) }
+
+    /// The user looks at the tab.
+    pub fn looked(&mut self, agents: &[Agent]) { self.done.clear(); self.waits = agents.iter().filter(|a| waits(a)).map(Agent::key).collect() }
+
+    /// Forgets what is answered, so that the next question stands out again.
+    pub fn tidy(&mut self, agents: &[Agent]) { self.waits.retain(|k| agents.iter().any(|a| waits(a) && a.key() == *k)) }
+
+    /// `others` run in the terminal of another tab, which is marked for them.
+    pub fn mark(&self, agents: &[Agent], others: &[u32]) -> Option<Mark> {
+        let mine = |p: Option<u32>| p.is_none_or(|p| !others.contains(&p));
+        let mut w: Vec<&Agent> = agents.iter().filter(|a| waits(a) && mine(a.pid)).collect();
+        let fresh = |a: &&Agent| !self.waits.contains(&a.key());
+        let done: Vec<&str> = self.done.iter().filter(|d| mine(d.0)).map(|d| d.1.as_str()).collect();
+        let some = |n: &[&str], one: &str, more: &str| match n { [a] => format!("“{a}” {one}"), _ => format!("{} agents {more}", n.len()) };
+        if w.iter().any(fresh) { w.retain(fresh); return Some(Mark { waits: true, fresh: true, text: some(&w.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), "needs you", "need you") }) }
+        if !done.is_empty() { return Some(Mark { waits: false, fresh: true, text: some(&done, "has finished", "have finished") }) }
+        (!w.is_empty()).then(|| Mark { waits: true, fresh: false, text: some(&w.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), "still waits for you", "still wait for you") })
+    }
+}
+
+fn waits(a: &Agent) -> bool { a.state == State::Waiting && a.pid.is_some() }
 
 /// Lets the user choose what to be told about.
 pub fn tell(ui: &mut Ui, s: &mut AgentSettings) {
+    ui.checkbox(&mut s.marks, "Mark the tab when an agent needs me or has finished");
     ui.checkbox(&mut s.waiting, "Tell me when an agent needs an answer");
     ui.checkbox(&mut s.done, "Tell me when an agent has finished");
 }
 
-pub fn ui(ui: &mut Ui, agents: &Agents, now_told: AgentSettings) -> Option<Do> {
+pub fn ui(ui: &mut Ui, agents: &Agents, now_told: AgentSettings, guests: &Guests) -> Option<Do> {
     let mut out = None;
     let v = agents.view().clone();
     let now = jiff::Timestamp::now().as_second();
@@ -285,11 +323,11 @@ pub fn ui(ui: &mut Ui, agents: &Agents, now_told: AgentSettings) -> Option<Do> {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| { theme::dot(ui, color); ui.label(RichText::new(title).color(ui.visuals().strong_text_color())); ui.weak(on.iter().filter(|a| a.state == s).count().to_string()); });
                 ui.add_space(2.0);
-                for a in some { one(ui, a, now, &mut out) }
+                for a in some { one(ui, a, now, v.keep, guests, &mut out) }
             }
             if !off.is_empty() {
                 ui.add_space(8.0);
-                egui::CollapsingHeader::new(format!("Not running  {}", off.len())).id_salt("off").show_unindented(ui, |ui| for a in off { one(ui, a, now, &mut out) });
+                egui::CollapsingHeader::new(format!("Not running  {}", off.len())).id_salt("off").show_unindented(ui, |ui| for a in off { one(ui, a, now, v.keep, guests, &mut out) });
             }
         });
     });
@@ -303,7 +341,7 @@ fn line(ui: &mut Ui, parts: &[String]) -> egui::Response {
     ui.add(egui::Label::new(RichText::new(parts.iter().filter(|p| !p.is_empty()).map(String::as_str).collect::<Vec<_>>().join("  ·  ")).size(12.5).weak()).truncate())
 }
 
-fn one(ui: &mut Ui, a: &Agent, now: i64, out: &mut Option<Do>) {
+fn one(ui: &mut Ui, a: &Agent, now: i64, keep: Option<Keep>, guests: &Guests, out: &mut Option<Do>) {
     let v = ui.visuals();
     let needs = a.state == State::Waiting && a.pid.is_some();
     let edge = if needs { egui::Stroke::new(1.0, theme::warn(ui)) } else { v.widgets.noninteractive.bg_stroke };
@@ -317,14 +355,30 @@ fn one(ui: &mut Ui, a: &Agent, now: i64, out: &mut Option<Do>) {
             let b = if needs { theme::primary(label) } else { egui::Button::new(label) };
             let r = ui.add_enabled(can, b.min_size(vec2(64.0, 26.0))).on_hover_text(help).on_disabled_hover_text(help);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can, format!("{label}: {}", a.name)));
-            if r.clicked() { *out = Some(match a.open() { Some(command) => Do::Open { name: a.name.clone(), command }, None => Do::Look }) }
+            // One that was let in is let in again when it goes on.
+            let again = guests.has(a) && a.pid.is_none();
+            if r.clicked() { *out = Some(match a.open() { Some(_) if again => Do::Admit(Launch::Go { agent: Box::new(a.clone()), keep }), Some(command) => Do::Open { name: a.name.clone(), command }, None => Do::Look }) }
             }
-            if !a.folder.is_empty() && theme::icon_button(ui, icon::GIT_DIFF, "What has changed in its folder").clicked() { *out = Some(Do::Changes { name: a.name.clone(), folder: a.folder.clone() }) }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(theme::name(&a.name, 14.0, Some(ui.visuals().strong_text_color()))).truncate()).on_hover_text(&a.name));
         }));
         let time = match a.since { Some(t) if a.pid.is_some() => format!("for {}", about(now - t)), _ if a.started > 0 && a.pid.is_some() => format!("since {}", theme::date(a.started, if now - a.started < 20 * 3600 { "%H:%M" } else { "%a %H:%M" })), _ => String::new() };
-        line(ui, &[a.kind.name().into(), time, place(a)]);
-        if !a.folder.is_empty() { line(ui, &[end(&a.folder)]).on_hover_text(&a.folder); }
+        ui.horizontal(|ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            if a.takes() {
+                if guests.has(a) {
+                    let r = theme::toggle(ui, true, icon::DESKTOP, "", "It can use your computer");
+                    egui::Popup::menu(&r).show(|ui| if ui.button("Take the access away").clicked() { *out = Some(Do::Dismiss(a.clone())) });
+                } else {
+                    let help = if a.pid.is_some() { "Let this session use your computer. An agent learns of that only when it starts, so this goes on with a copy of the conversation in a new tab" } else { "Go on with this session, and let it use your computer" };
+                    if theme::icon_button(ui, icon::DESKTOP, help).clicked() { *out = Some(Do::Admit(Launch::Go { agent: Box::new(a.clone()), keep })) }
+                }
+            }
+            if !a.folder.is_empty() && theme::icon_button(ui, icon::GIT_DIFF, "What has changed in its folder").clicked() { *out = Some(Do::Changes { name: a.name.clone(), folder: a.folder.clone() }) }
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                line(ui, &[a.kind.name().into(), time, place(a)]);
+                if !a.folder.is_empty() { line(ui, &[end(&a.folder)]).on_hover_text(&a.folder); }
+            });
+        }));
         if let Some(u) = &a.usage {
             let cost = u.cost.filter(|c| *c > 0.0).map(|c| format!("${c:.2}")).unwrap_or_default();
             line(ui, &[u.model.trim_start_matches("claude-").into(), if u.context > 0 { format!("{} tokens", tokens(u.context)) } else { String::new() }, cost])
@@ -337,6 +391,28 @@ fn one(ui: &mut Ui, a: &Agent, now: i64, out: &mut Option<Do>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tab_stands_out_until_it_is_seen() {
+        let a = |name: &str, pid, state| Agent { kind: Kind::Claude, name: name.into(), folder: String::new(), state, place: Place::Elsewhere, started: 0, since: None, pid: Some(pid), session: Some(name.into()), id: None, usage: None };
+        let mut s = Seen::default();
+        let mark = |s: &Seen, l: &[Agent], o: &[u32]| s.mark(l, o).map(|m| (m.waits, m.fresh, m.text));
+        let one = [a("Shop", 1, State::Waiting), a("Blog", 2, State::Working)];
+        assert_eq!(mark(&s, &one, &[]), Some((true, true, "“Shop” needs you".into())));
+        // It is in the terminal of another tab.
+        assert_eq!(mark(&s, &one, &[1]), None);
+        s.looked(&one);
+        assert_eq!(mark(&s, &one, &[]), Some((true, false, "“Shop” still waits for you".into())));
+        let two = [a("Shop", 1, State::Working), a("Blog", 2, State::Idle)];
+        s.tidy(&two);
+        s.finished(&two[1]);
+        s.finished(&two[1]);
+        assert_eq!(mark(&s, &two, &[]), Some((false, true, "“Blog” has finished".into())));
+        // Asked once more, it stands out once more, before what has finished.
+        assert_eq!(mark(&s, &one, &[]), Some((true, true, "“Shop” needs you".into())));
+        s.looked(&two);
+        assert_eq!(mark(&s, &two, &[]), None);
+    }
 
     #[test]
     fn says_numbers_shortly() {
