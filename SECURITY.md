@@ -14,9 +14,12 @@ Only the newest release gets fixes.
 - Passwords against a server that is not the one you approved before.
 - Your computer against a remote server: file names, terminal output and clipboard content are treated as hostile.
 
+- Copies straight between two servers against others on the way and against other servers: both sides prove that they belong to the same copy, and the temporary key for it can start nothing else.
+
 ## What it does not protect
 
 - Against malicious programs that run under your Windows account while RustGate is unlocked.
+- Files from an administrator of a server they are copied to or from, who can read everything there anyway.
 - VNC, Telnet and plain FTP connections, which are not encrypted. RustGate says so in the session.
 
 There has been no independent security audit.

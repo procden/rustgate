@@ -6857,7 +6857,7 @@ dependencies = [
 
 [[package]]
 name = "rustgate"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -6884,7 +6884,7 @@ dependencies = [
 
 [[package]]
 name = "rustgate-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -6904,7 +6904,7 @@ dependencies = [
 
 [[package]]
 name = "rustgate-courier"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -6919,7 +6919,7 @@ dependencies = [
 
 [[package]]
 name = "rustgate-proto"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "aes 0.9.4",
  "alacritty_terminal",

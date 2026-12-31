@@ -1,7 +1,7 @@
 //! The finished program, twice on this computer, as RustGate starts it on two servers.
-#![cfg(all(feature = "engine", unix))]
+#![cfg(feature = "engine")]
 
-use std::{os::unix::fs::PermissionsExt as _, path::{Path, PathBuf}, process::{Child, Command, Stdio}, time::{Duration, Instant}};
+use std::{os::unix::fs::PermissionsExt as _, path::{Path, PathBuf}, process::{Child, Command}, time::{Duration, Instant}};
 
 use rustgate_courier::{Existing, Folder, Job, Link, Phase, Role, Source, Status, Try, VERSION, Via, file, read, run::now, write};
 
@@ -47,9 +47,9 @@ fn straight_after_a_failed_way_and_with_a_question() {
     std::fs::write(to.join("big.bin"), "old").unwrap();
     let (a, b) = (mailbox(d.path(), "a", send(&[&from])), mailbox(d.path(), "b", receive(&to)));
     let (_a, _b) = (run(&a), run(&b));
-    assert_eq!(until(&a, "start", |s| s.phase == Phase::Ready).name, "big.bin");
+    assert_eq!(until(&a, "start", |s| s.phase == Phase::Ready && !s.name.is_empty()).name, "big.bin");
     // Nothing listens there, so it asks for another way.
-    std::fs::write(a.join(file::KEY), "").unwrap();
+    for f in [file::KEY, file::HOSTS] { std::fs::write(a.join(f), "").unwrap() }
     go(&a, 1, Link::Ssh { host: "127.0.0.1".into(), port: 1, user: "x".into() });
     until(&a, "no way", |s| matches!(&s.phase, Phase::Unreachable(w) if !w.is_empty()));
     go(&b, 1, Link::Listen { relay: false });
@@ -81,6 +81,7 @@ fn stops_and_leaves_nothing_half_done() {
     assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
 }
 
+#[cfg(unix)]
 /// An SSH server of its own, whose home folder is in `d`.
 fn server(d: &Path) -> Option<(End, u16, String)> {
     let sshd = Path::new("/usr/sbin/sshd");
@@ -93,11 +94,12 @@ fn server(d: &Path) -> Option<(End, u16, String)> {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     std::fs::write(d.join("conf"), format!("Port {port}\nListenAddress 127.0.0.1\nHostKey {0}/host\nPidFile none\nStrictModes no\nUsePAM no\nPermitRootLogin yes\nAuthorizedKeysFile {0}/home/.ssh/authorized_keys\nSetEnv HOME={0}/home\n", d.display())).unwrap();
     let _ = std::fs::create_dir_all("/run/sshd");
-    let c = End(Command::new(sshd).arg("-D").arg("-f").arg(d.join("conf")).stderr(Stdio::null()).spawn().unwrap());
+    let c = End(Command::new(sshd).arg("-D").arg("-f").arg(d.join("conf")).stderr(std::process::Stdio::null()).spawn().unwrap());
     while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() { std::thread::sleep(Duration::from_millis(30)) }
     Some((c, port, std::fs::read_to_string(d.join("host.pub")).unwrap()))
 }
 
+#[cfg(unix)]
 /// Signs in with a key for this copy only, in both directions, with a break on the way.
 #[test]
 fn signs_in_with_a_key_that_can_do_nothing_else() {
@@ -117,7 +119,7 @@ fn signs_in_with_a_key_that_can_do_nothing_else() {
         assert!(Command::new(BIN).arg("allow").arg(&far).env("HOME", d.path().join("home")).status().unwrap().success());
         assert!(std::fs::read_to_string(&keys).unwrap().starts_with("# mine\nrestrict,expiry-time=\""));
         // Whatever else is asked for, the key only ever starts this copy.
-        let mut other = End(Command::new("ssh").args(["-F", "none", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "IdentitiesOnly=yes", "-i"]).arg(near.join(file::KEY)).args(["-p", &port.to_string(), "root@127.0.0.1", "touch"]).arg(d.path().join("touched")).stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap());
+        let mut other = End(Command::new("ssh").args(["-F", "none", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "IdentitiesOnly=yes", "-i"]).arg(near.join(file::KEY)).args(["-p", &port.to_string(), "root@127.0.0.1", "touch"]).arg(d.path().join("touched")).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).spawn().unwrap());
         assert!(!other.0.wait().unwrap().success() || !d.path().join("touched").exists());
         assert!(!d.path().join("touched").exists());
         let _near = run(&near);

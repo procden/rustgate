@@ -10,8 +10,11 @@ out = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "dist/THIRD-PARTY-LICEN
 cargo = lambda *a: subprocess.run(["cargo", *a], check=True, capture_output=True, encoding="utf-8").stdout
 
 tree = cargo("tree", "--locked", "-p", "rustgate", "--target", TARGET, "-e", "normal", "--prefix", "none", "-f", "{p}")
+# The helpers for direct copies are packed into it, for both systems.
+for target in ("x86_64-pc-windows-msvc", "x86_64-unknown-linux-musl"):
+    tree += cargo("tree", "--locked", "-p", "rustgate-courier", "--features", "rustgate-courier/engine", "--target", target, "-e", "normal", "--prefix", "none", "-f", "{p}")
 used = {tuple(line.split()[:2]) for line in tree.splitlines() if line.strip()}
-meta = json.loads(cargo("metadata", "--locked", "--format-version", "1", "--filter-platform", TARGET))
+meta = json.loads(cargo("metadata", "--locked", "--format-version", "1", "--features", "rustgate-courier/engine"))
 texts, listed, missing = {}, [], []
 for p in sorted(meta["packages"], key=lambda p: (p["name"], p["version"])):
     if p["source"] is None or (p["name"], "v" + p["version"]) not in used:

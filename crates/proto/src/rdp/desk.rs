@@ -47,7 +47,7 @@ impl Desk {
     pub(super) fn again(&self) { if *self.0.copies.lock().expect("lock") > 0 { self.announce() } }
 
     /// Starts a program through the Run window of the desktop.
-    pub(crate) async fn start(&self, command: &str) {
+    pub async fn start(&self, command: &str) {
         // A state of its own: what the user holds down is not known here.
         let mut keys = Database::new();
         let mut send = |ops: &[Operation]| { let e = keys.apply(ops.iter().cloned()); let _ = self.0.input.try_send(RdpInputEvent::FastPath(e)); };

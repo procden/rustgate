@@ -547,12 +547,12 @@ fn row(ui: &mut Ui, t: &Transfer) -> bool {
                 _ => match s.via { Via::Relay => "From server to server, through an encrypted relay".into(), Via::Ssh => "Straight from server to server, over SSH".into(), _ => "Straight from server to server".into() },
             });
             if v.step == direct::Step::Choose { ui.horizontal(|ui| { ui.add_space(25.0); show = ui.add(theme::primary("Show that desktop")).clicked(); }); }
-            else if v.step == direct::Step::Copy {
+            else if v.step == direct::Step::Copy && s.total > 0 {
                 let many = if s.files.1 > 1 { format!("{} of {} files  ·  ", s.files.0, s.files.1) } else { String::new() };
                 let speed = if *rate > 0.0 && !v.unseen { format!("  ·  {}/s", theme::bytes(*rate as u64)) } else { String::new() };
                 ui.horizontal(|ui| {
                     ui.add_space(25.0);
-                    ui.add(egui::ProgressBar::new(if s.total == 0 { 0.0 } else { s.done as f32 / s.total as f32 }).desired_width(120.0).desired_height(6.0));
+                    ui.add(egui::ProgressBar::new(s.done as f32 / s.total as f32).desired_width(120.0).desired_height(6.0));
                     ui.add(egui::Label::new(RichText::new(format!("{many}{} of {}{speed}", theme::bytes(s.done), theme::bytes(s.total))).weak()).truncate());
                 });
             } else { ui.horizontal(|ui| { ui.add_space(25.0); ui.spinner(); }); }

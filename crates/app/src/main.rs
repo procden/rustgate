@@ -21,6 +21,7 @@ mod place;
 mod quick;
 mod router;
 mod screen;
+mod scrollbar;
 mod session;
 mod settings;
 mod sidebar;

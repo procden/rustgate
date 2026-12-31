@@ -34,10 +34,26 @@ jobs:
           key: ${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - run: mkdir -p report && (rustup toolchain install stable --profile minimal --component clippy && rustup default stable && rustc --version) 2>&1 | tee "report/$RUNNER_OS.log"
       - name: Tests
-        run: cargo test --workspace --locked --no-fail-fast 2>&1 | tee -a "report/$RUNNER_OS.log"
+        run: cargo test --workspace --features rustgate-courier/engine --locked --no-fail-fast 2>&1 | tee -a "report/$RUNNER_OS.log"
+      # These need root, as they start SSH servers that let it in.
+      - name: Copies between two servers
+        if: always() && runner.os == 'Linux'
+        run: |
+          cargo build -p rustgate-courier --features engine --locked 2>&1 | tee -a report/Linux.log
+          for t in "rustgate-courier --features engine --test servers" "rustgate-proto --test direct"; do
+            file="$(cargo test --locked --no-run -p $t 2>&1 | sed -n 's/.*(\(.*\)).*/\1/p' | tail -1)"
+            echo "== $file"
+            sudo RUSTGATE_HELPER="$PWD/target/debug/rustgate-courier" "$file"
+          done 2>&1 | tee -a report/Linux.log
+      - name: Copies between two Windows desktops
+        if: always() && runner.os == 'Windows'
+        run: |
+          cargo build -p rustgate-courier --features engine --locked 2>&1 | tee -a report/Windows.log
+          file="$(cargo test --locked --no-run -p rustgate-proto --test desktop 2>&1 | sed -n 's/.*(\(.*\)).*/\1/p' | tail -1)"
+          pwsh .github/scripts/rdp.ps1 "$file" target/debug/rustgate-courier.exe report 2>&1 | tee -a report/desktop.log
       - name: Lints
         if: always()
-        run: cargo clippy --workspace --all-targets --locked 2>&1 | tee -a "report/$RUNNER_OS.log"
+        run: cargo clippy --workspace --all-targets --features rustgate-courier/engine --locked 2>&1 | tee -a "report/$RUNNER_OS.log"
       - name: Start it on Windows
         if: always() && runner.os == 'Windows'
         run: |

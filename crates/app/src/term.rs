@@ -13,7 +13,7 @@ use egui::{Align2, Color32, Event, FontId, Key, Pos2, Rect, Sense, Ui, Vec2, vec
 use rustgate_core::model::{Cursor, TerminalSettings};
 use rustgate_proto::terminal::{Replies, Shell, Size};
 
-use crate::{bidi::{self, Order}, fonts, keys, sidebar::item, theme::{self, icon}};
+use crate::{bidi::{self, Order}, fonts, keys, scrollbar::{self, Bar, Marks, Range, Went}, sidebar::item, theme::{self, icon}};
 
 /// Background, text, and the sixteen colours programs choose from.
 pub struct Scheme { pub name: &'static str, pub bg: u32, pub fg: u32, select: u32, base: [u32; 16] }
@@ -129,11 +129,14 @@ pub struct TermView {
     told: Point,
     /// Until when to say that Shift selects text.
     hint: f64,
+    bar: Bar,
+    /// The button that leads to the newest line, while it is there.
+    down: Rect,
 }
 
 impl TermView {
     pub fn new() -> Self {
-        Self { zoom: None, pinch: 0.0, size: Size { cols: 80, rows: 24 }, wheel: 0.0, button: None, find: None, paste: None, options: None, focus: true, had_focus: false, rtl: true, align: false, selecting: false, moved: false, click: (0.0, Pos2::ZERO, 0), pull: 0.0, told: Point::default(), hint: 0.0 }
+        Self { zoom: None, pinch: 0.0, size: Size { cols: 80, rows: 24 }, wheel: 0.0, button: None, find: None, paste: None, options: None, focus: true, had_focus: false, rtl: true, align: false, selecting: false, moved: false, click: (0.0, Pos2::ZERO, 0), pull: 0.0, told: Point::default(), hint: 0.0, bar: Bar::default(), down: Rect::NOTHING }
     }
 
     /// Opens the search bar, or goes back to it.
@@ -152,9 +155,12 @@ impl TermView {
         if self.find.is_some() { self.find_bar(ui, s) }
         let font = FontId::new(font_size, fonts::family(ui.ctx(), &o.font, false));
         let cell = ui.ctx().fonts_mut(|f| vec2(f.glyph_width(&font, 'M'), f.row_height(&font)));
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let (all, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        // The bar always has its place, or lines would break anew when it comes and goes.
+        let (rect, side) = all.split_left_right_at_x((all.right() - scrollbar::WIDTH).max(all.left()));
+        let response = ui.interact(rect, ui.scope_id().with("text"), Sense::click_and_drag());
         let origin = rect.min + vec2(6.0, 4.0);
-        let inner = (rect.size() - vec2(12.0, 8.0)).max(cell);
+        let inner = (rect.size() - vec2(8.0, 8.0)).max(cell);
         let size = Size { cols: ((inner.x / cell.x) as usize).clamp(2, 1000), rows: ((inner.y / cell.y) as usize).clamp(1, 500) };
         if size != self.size {
             self.size = size;
@@ -177,7 +183,49 @@ impl TermView {
         if response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }
+        self.scroll(ui, s, colors, rect, side);
         self.paste_dialog(ui, s);
+    }
+
+    /// The bar beside the text, and the way back to the newest line.
+    fn scroll(&mut self, ui: &mut Ui, s: &Shell, colors: &Scheme, text: Rect, side: Rect) {
+        let (back, front) = (rgb(colors.bg), rgb(colors.fg));
+        ui.painter().rect_filled(side, 0.0, back);
+        self.down = Rect::NOTHING;
+        let range = {
+            let t = s.terminal.lock().expect("lock");
+            let g = t.term.grid();
+            Range { history: g.history_size(), rows: g.screen_lines(), back: g.display_offset() }
+        };
+        // Programs that fill the screen keep no history, so there is nothing to scroll.
+        if range.history == 0 { return }
+        let marks = self.find.as_ref().map(|f| Marks { rows: f.hits.iter().filter_map(|h| usize::try_from(h.first()?.line.0 + range.history as i32).ok()).collect(), current: f.at }).unwrap_or_default();
+        let mut to = match self.bar.ui(ui, side, range, &marks, &scrollbar::Look { back, front }) {
+            Some(Went::To(n)) => Some(n),
+            Some(Went::Match(i)) => { if let Some(f) = &mut self.find { (f.at, f.jump) = (i, true) } ui.ctx().request_repaint(); None }
+            None => None,
+        };
+        if ui.rect_contains_pointer(side) {
+            self.wheel += ui.input(|i| i.smooth_scroll_delta().y) / 16.0;
+            let lines = self.wheel.trunc();
+            self.wheel -= lines;
+            if lines != 0.0 { to = Some((range.back as f32 + lines).clamp(0.0, range.history as f32) as usize) }
+        }
+        if range.back > 0 {
+            let font = FontId::proportional(12.5);
+            let g = ui.painter().layout_no_wrap(format!("{}  {} below", icon::ARROW_DOWN, theme::count(range.back, "line", "lines")), font, front);
+            self.down = Rect::from_min_size(text.right_bottom() - g.size() - vec2(26.0, 20.0), g.size() + vec2(20.0, 10.0));
+            let r = ui.interact(self.down, ui.scope_id().with("newest"), Sense::click()).on_hover_text("Go to the newest line").on_hover_cursor(egui::CursorIcon::PointingHand);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Go to the newest line"));
+            let p = ui.painter();
+            p.rect(self.down, 8.0, rgb(colors.select), egui::Stroke::new(1.0, front.gamma_multiply(if r.hovered() { 0.6 } else { 0.2 })), egui::StrokeKind::Inside);
+            p.galley(self.down.min + vec2(10.0, 5.0), g, front);
+            if r.clicked() { (to, self.focus) = (Some(0), true) }
+        }
+        if let Some(n) = to {
+            s.terminal.lock().expect("lock").term.scroll_display(Scroll::Delta(n as i32 - range.back as i32));
+            ui.ctx().request_repaint();
+        }
     }
 
     fn find_bar(&mut self, ui: &mut Ui, s: &Shell) {
@@ -343,6 +391,8 @@ impl TermView {
             if !held { self.selecting = false }
             return;
         };
+        // This press is for the button on top of the text.
+        if self.down.contains(pos) && !self.selecting && self.button.is_none() { return }
         let report = self.reports(s, o, modifiers.shift) && !self.selecting;
         let mut t = s.terminal.lock().expect("lock");
         let rel = (pos - origin) / cell;
@@ -487,13 +537,6 @@ impl TermView {
             p.rect_filled(r, 6.0, rgb(colors.select));
             p.galley(r.min + vec2(10.0, 5.0), g, front);
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-        }
-        if offset > 0 {
-            let total = t.term.grid().history_size().max(1);
-            let g = p.layout_no_wrap(format!("{offset} / {total} lines back"), FontId::proportional(12.0), front);
-            let r = Rect::from_min_size(rect.right_top() + vec2(-22.0 - g.size().x, 6.0), g.size() + vec2(14.0, 6.0));
-            p.rect_filled(r, 6.0, rgb(colors.select));
-            p.galley(r.min + vec2(7.0, 3.0), g, front);
         }
     }
 }

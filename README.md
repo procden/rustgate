@@ -20,7 +20,7 @@ A remote connection manager for Windows and Linux, written in Rust. One program 
 
 ## Status
 
-Version 0.6, an early build. The automatic tests pass on Windows and Linux, and the program is started on both before every release. **It has not yet been tested against real Windows servers**, only against a small test server, so try it on machines that do not matter first.
+Version 0.7, an early build. The automatic tests pass on Windows and Linux, and the program is started on both before every release. **It has not yet been tested against real Windows servers**, only against a small test server, so try it on machines that do not matter first.
 
 Tested on Linux: SSH, SFTP, tunnels and jump hosts against a real OpenSSH server; FTP against Pure-FTPd, ProFTPD and vsftpd; MikroTik against real RouterOS 7.25.3 and 6.49.17 in virtual machines; RDP with downloads, shared folders and changes of resolution, VNC, Telnet and the MikroTik API against small test servers. The interface was tested under Linux too. No real Windows host, RD Gateway, VNC product or physical MikroTik device has been tried by the developers. H.264, sound, copying files with Ctrl+V, the RD Gateway, the SSH agent and Wake on LAN are built in but untested. Imports were tested with passwords written by the real mRemoteNG; the RDM and WinBox formats are not documented by their makers and were tested only with files made for the tests.
 
@@ -51,8 +51,16 @@ It does what the Windows version does, with these differences:
 
 Choose files in a file pane, or copy some on a remote desktop with Ctrl+C, and press **Send to…**. Any other open connection can take them. With two sessions side by side you can also drag them across.
 
-- The servers do not have to reach each other: everything passes through your computer, in a private folder that is emptied afterwards. It needs room for the files on your disk.
-- A remote desktop does not tell which folder is open there. So open the folder and press Ctrl+V, or **Paste now**.
+Between SSH, SFTP and remote desktops the files go **straight from one server to the other**, and the copy goes on when RustGate is closed or your connection breaks:
+
+- RustGate puts a small helper on both servers and starts it. On Linux that is `~/.cache/rustgate-copy`, on Windows `%LOCALAPPDATA%\RustGate`. The helper stays there for the next copy, and can be deleted at any time.
+- If one of the servers can sign in to the other over SSH, it does, with a key made for this one copy. That key can do nothing else, ends after at most three days, and is removed when the copy ends. Your passwords and keys stay on your computer.
+- Otherwise the two look for a direct way to each other through their firewalls with [iroh](https://www.iroh.computer), and use one of its public relays if there is none. The relays learn the addresses of the servers, but the files are encrypted. They can be turned off in **Settings**, **Files**.
+- On a remote desktop RustGate starts the helper through the Windows **Run** window, so the desktop must be unlocked, and you should not type there for a moment. A folder called RustGate is shared with that desktop during the copy. To choose where files go, a window opens there.
+- Every file is compared after the copy. After a break it goes on where it stopped.
+
+If that is not possible, or for FTP, everything passes **through your computer**, in a private folder that is emptied afterwards. It needs room for the files on your disk, and RustGate must stay open. A remote desktop then does not tell which folder is open there, so open the folder and press Ctrl+V, or **Paste now**. To always use this way, choose it in **Settings**, **Files**.
+
 - **Move** deletes the originals only when everything has arrived, nothing was skipped, and nothing with the same name was there before. It is not offered for files copied on a remote desktop.
 
 ### Files on a remote desktop
@@ -117,16 +125,19 @@ The vault is `%APPDATA%\RustGate\vault.rgvault`, on Linux `~/.local/share/RustGa
 ## Building
 
 On Windows, with Rust, Visual Studio Build Tools, CMake and Ninja: `cargo build --release`.
+Copies straight between servers need a helper for each kind of server inside the program. `build/build-helpers.sh` builds the one for the system it runs on into the folder `helpers`. Set `RUSTGATE_HELPERS` to that folder, as a full path, when building RustGate. Without it everything works, but those copies go through your computer.
+
 For Linux, on Linux, with CMake, squashfs-tools, `libasound2-dev` and `libxkbcommon-x11-0`: `build/build-linux.sh` writes `dist/RustGate-x86_64.AppImage`.
 For Windows, on Linux, with `cargo-xwin`, clang, lld, CMake and Ninja: `build/build-windows.sh` writes `dist/RustGate.exe`.
 Tests: `cargo test --workspace`. They start throwaway servers on loopback, including OpenSSH if it is installed.
 
-On GitHub, every change is tested on Windows and Linux, and the program is started once on both. Pushing a tag such as `v0.6.0` builds and publishes a release with both programs. The results are on the branches `ci-reports` and `release-reports`.
+On GitHub, every change is tested on Windows and Linux, and the program is started once on both. Pushing a tag such as `v0.7.0` builds and publishes a release with both programs. The results are on the branches `ci-reports` and `release-reports`.
 
 ## Layout
 
 - `crates/core`: vault, connection model, trust store, import and export
 - `crates/proto`: the engines for every protocol, without UI
+- `crates/courier`: the helper that copies straight from server to server
 - `crates/app`: the program
 
 ## Contributing and license
