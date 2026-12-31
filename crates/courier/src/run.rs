@@ -108,7 +108,8 @@ async fn part(j: &Job, dir: &Path, work: &Path, s: &Shared) -> Result<Part> {
                 Folder::Path(p) => match p.strip_prefix("~/").unwrap_or(if p == "~" { "" } else { p }) { p if Path::new(p).is_absolute() => p.into(), p => std::env::home_dir().context("this account has no home folder")?.join(p) },
                 Folder::Ask => { s.with(|s| s.phase = Phase::Asking); note("asks for a folder"); let f = tokio::task::spawn_blocking(desktop::folder).await??; note(if f.is_some() { "a folder was chosen" } else { "no folder was chosen" }); f.context("no folder was chosen")? }
             };
-            s.with(|s| s.folder = folder.display().to_string());
+            // The question is answered, and RustGate waits to hear so before it goes on.
+            s.with(|s| (s.phase, s.folder) = (Phase::Ready, folder.display().to_string()));
             Part::Take(Box::new(Taker { folder, existing: *existing, ask: Answers(dir.into(), s.clone()), log: work.join(LOG), shared: s.clone() }))
         }
     })

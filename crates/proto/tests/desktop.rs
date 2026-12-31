@@ -111,7 +111,8 @@ fn from_desktop_to_desktop() {
         }
         if start.elapsed() > Duration::from_secs(120) {
             for x in [&one, &two] { let x = x.lock().unwrap(); picture(&x, "6-stuck"); println!("{}:", x.user); mailbox(x.s.desk.as_ref().unwrap().dir()) }
-            panic!("{v:?}") }
+            panic!("{v:?}")
+        }
     };
     for x in [&one, &two] { picture(&x.lock().unwrap(), "7-end") }
     println!("{v:?}");
