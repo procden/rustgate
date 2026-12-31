@@ -2,7 +2,7 @@
 
 use egui::{Color32, RichText, Ui, vec2};
 use rustgate_core::model::AgentSettings;
-use rustgate_proto::{agents::{Agent, Agents, Kind, Place, State}, meter::{Account, Limit, Told}, work::{self, Keep}};
+use rustgate_proto::{agents::{Agent, Agents, Kind, Place, Stage, State}, meter::{Account, Limit, Told}, work::{self, Keep}};
 
 use crate::theme::{self, icon};
 
@@ -11,6 +11,10 @@ pub enum Do {
     Look,
     /// In a new tab.
     Open { name: String, command: String },
+    /// In a window of the remote desktop.
+    There { program: &'static str, folder: String },
+    /// Starts to look for agents on a remote desktop.
+    Begin,
     /// Asks whether Claude Code may tell its limits.
     Ask,
     /// Asks what to start.
@@ -49,16 +53,17 @@ fn place(a: &Agent) -> String {
         Place::Screen { session, .. } => format!("screen {}", session.split_once('.').map_or(session.as_str(), |s| s.1)),
         Place::Background => "Background".into(),
         Place::Elsewhere => "Another terminal".into(),
-        Place::Nowhere => String::new(),
+        Place::Nowhere | Place::Desktop => String::new(),
     }
 }
 
 /// The end of a long path, which tells more than its beginning.
 fn end(folder: &str) -> String {
     if folder.chars().count() <= 36 { return folder.into() }
-    let mut parts: Vec<_> = folder.trim_end_matches('/').rsplit('/').take(2).collect();
+    let mut parts: Vec<_> = folder.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).take(2).collect();
     parts.reverse();
-    format!("…/{}", parts.join("/"))
+    let mark = if folder.contains('\\') { "\\" } else { "/" };
+    format!("…{mark}{}", parts.join(mark))
 }
 
 /// 303417 as "303K".
@@ -138,7 +143,7 @@ fn accounts(ui: &mut Ui, all: &[Account], changing: bool, refused: Option<&str>,
 }
 
 /// `free_workspace` as "Free workspace".
-fn plan(p: &str) -> String { let t = p.replace('_', " "); let mut c = t.chars(); c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect()) }
+fn plan(p: &str) -> String { sentence(&p.replace('_', " ")) }
 
 /// Asks before anything is changed on the server.
 pub fn ask(ctx: &egui::Context, server: &str) -> Option<bool> {
@@ -189,6 +194,7 @@ impl Start {
             if !known.is_empty() { ui.horizontal_wrapped(|ui| for f in known.iter().take(6) { if ui.small_button(format!("{}  {}", icon::FOLDER_SIMPLE, end(f))).on_hover_text(*f).clicked() { chosen = Some((*f).to_owned()) } }); }
             if let Some(f) = chosen { self.folder = f }
             ui.add_space(8.0);
+            if v.stage.is_none() {
             let with = match v.keep { Some(Keep::Tmux) => "tmux", Some(Keep::Screen) => "screen", None => "" };
             ui.add_enabled(v.keep.is_some(), egui::Checkbox::new(&mut self.keep, "Keep it running when the connection ends"));
             ui.add(egui::Label::new(RichText::new(match v.keep {
@@ -196,16 +202,18 @@ impl Start {
                 Some(_) => "It ends together with this connection.".into(),
                 None => "This needs tmux or screen, and neither is on this server. The agent ends together with this connection.".into(),
             }).weak()).wrap());
+            } else { ui.add(egui::Label::new(RichText::new("It opens in a window of its own on that desktop.").weak()).wrap()); }
             ui.add_space(14.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if (ui.add_enabled(self.kind.is_some(), theme::primary("Start")).clicked() || enter) && let Some(k) = self.kind {
                     let folder = self.folder.trim();
                     let name = Some(last(folder)).filter(|n| !matches!(*n, "" | "~" | "/")).unwrap_or_else(|| k.program());
+                    open = false;
+                    if v.stage.is_some() { out = Some(Do::There { program: k.program(), folder: folder.to_owned() }); return }
                     // The time keeps two of them in one folder apart.
                     let session = format!("{name}-{}", theme::date(jiff::Timestamp::now().as_second(), "%H%M%S"));
                     out = Some(Do::Open { name: format!("{} · {name}", k.name()), command: work::start(k.program(), folder, v.keep.filter(|_| self.keep), &session) });
-                    open = false;
                 }
                 if ui.button("Cancel").clicked() { open = false }
             });
@@ -215,7 +223,7 @@ impl Start {
     }
 }
 
-fn last(folder: &str) -> &str { folder.trim_end_matches('/').rsplit('/').next().unwrap_or("") }
+fn last(folder: &str) -> &str { folder.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("") }
 
 /// The parts of the list, in the order in which they matter.
 const GROUPS: [(State, &str); 4] = [(State::Waiting, "Needs you"), (State::Working, "Working"), (State::Running, "Running"), (State::Idle, "Ready")];
@@ -239,7 +247,9 @@ pub fn ui(ui: &mut Ui, agents: &Agents, now_told: AgentSettings) -> Option<Do> {
             ui.label(RichText::new("AI agents").size(16.0).color(ui.visuals().strong_text_color()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (glyph, name) = if now_told.any() { (icon::BELL_RINGING, "Notifications are on") } else { (icon::BELL_SLASH, "Notifications are off") };
-                if ui.add_enabled(!v.installed.is_empty(), egui::Button::new(format!("{}  New", icon::PLUS))).on_hover_text("Start an agent on this server").on_disabled_hover_text("There is no agent on this server that can be started").clicked() { out = Some(Do::Start) }
+                // On a desktop there is nothing to do with either before the helper runs.
+                let ready = v.stage.is_none_or(|s| s == Stage::On);
+                if ready && ui.add_enabled(!v.installed.is_empty(), egui::Button::new(format!("{}  New", icon::PLUS))).on_hover_text("Start an agent on this server").on_disabled_hover_text("There is no agent on this server that can be started").clicked() { out = Some(Do::Start) }
                 let r = theme::toggle(ui, now_told.any(), glyph, "", name);
                 egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                     ui.label(RichText::new("Notifications").color(ui.visuals().strong_text_color()));
@@ -248,10 +258,20 @@ pub fn ui(ui: &mut Ui, agents: &Agents, now_told: AgentSettings) -> Option<Do> {
                     ui.weak("For the agents on all your servers");
                     if s != now_told { out = Some(Do::Tell(s)) }
                 });
-                if theme::icon_button(ui, icon::ARROW_CLOCKWISE, "Look again now").clicked() { agents.refresh() }
+                if ready && theme::icon_button(ui, icon::ARROW_CLOCKWISE, "Look again now").clicked() { agents.refresh() }
             });
         });
         ui.add_space(4.0);
+        if v.stage == Some(Stage::Off) {
+            if let Some(e) = &v.problem { theme::notice(ui, theme::warn(ui), icon::WARNING, &sentence(e)); ui.add_space(10.0) }
+            ui.add(egui::Label::new("See which AI agents run on this desktop, such as Claude Code or Codex, what they do, and what they have changed.").wrap());
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new("For this RustGate starts a small program there, through the Run window of Windows. Leave the keyboard and mouse alone for five seconds. The program needs no administrator, and ends with this connection.").weak()).wrap());
+            ui.add_space(10.0);
+            if ui.add(theme::primary("Look for agents")).clicked() { out = Some(Do::Begin) }
+            return;
+        }
+        if v.stage == Some(Stage::Starting) { ui.horizontal(|ui| { ui.spinner(); ui.add(egui::Label::new(RichText::new("Starting the helper on the desktop…").weak()).wrap()); }); return }
         if let Some(e) = &v.problem { theme::notice(ui, theme::warn(ui), icon::WARNING, &format!("Not up to date: {e}")); ui.add_space(6.0) }
         if !v.known { if v.problem.is_none() { ui.horizontal(|ui| { ui.spinner(); ui.weak("Looking for agents…"); }); } return }
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -276,6 +296,8 @@ pub fn ui(ui: &mut Ui, agents: &Agents, now_told: AgentSettings) -> Option<Do> {
     out
 }
 
+pub fn sentence(t: &str) -> String { let mut c = t.chars(); c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect()) }
+
 /// One line of small text, whose parts are left out when there is nothing to say.
 fn line(ui: &mut Ui, parts: &[String]) -> egui::Response {
     ui.add(egui::Label::new(RichText::new(parts.iter().filter(|p| !p.is_empty()).map(String::as_str).collect::<Vec<_>>().join("  ·  ")).size(12.5).weak()).truncate())
@@ -291,11 +313,13 @@ fn one(ui: &mut Ui, a: &Agent, now: i64, out: &mut Option<Do>) {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.horizontal(|ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if a.place != Place::Desktop {
             let b = if needs { theme::primary(label) } else { egui::Button::new(label) };
             let r = ui.add_enabled(can, b.min_size(vec2(64.0, 26.0))).on_hover_text(help).on_disabled_hover_text(help);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can, format!("{label}: {}", a.name)));
-            if !a.folder.is_empty() && theme::icon_button(ui, icon::GIT_DIFF, "What has changed in its folder").clicked() { *out = Some(Do::Changes { name: a.name.clone(), folder: a.folder.clone() }) }
             if r.clicked() { *out = Some(match a.open() { Some(command) => Do::Open { name: a.name.clone(), command }, None => Do::Look }) }
+            }
+            if !a.folder.is_empty() && theme::icon_button(ui, icon::GIT_DIFF, "What has changed in its folder").clicked() { *out = Some(Do::Changes { name: a.name.clone(), folder: a.folder.clone() }) }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(theme::name(&a.name, 14.0, Some(ui.visuals().strong_text_color()))).truncate()).on_hover_text(&a.name));
         }));
         let time = match a.since { Some(t) if a.pid.is_some() => format!("for {}", about(now - t)), _ if a.started > 0 && a.pid.is_some() => format!("since {}", theme::date(a.started, if now - a.started < 20 * 3600 { "%H:%M" } else { "%a %H:%M" })), _ => String::new() };
@@ -318,6 +342,7 @@ mod tests {
     fn says_numbers_shortly() {
         assert_eq!([tokens(999), tokens(303_417), tokens(1_250_000)], ["999", "303K", "1.2M"]);
         assert_eq!([end("/srv/shop"), end("/home/someone/projects/customers/shop/backend")], ["/srv/shop", "…/shop/backend"]);
+        assert_eq!((end(r"C:\Users\someone\Documents\projects\shop"), last(r"C:\work\shop\")), (r"…\projects\shop".into(), "shop"));
         let l = |minutes| window(&Limit { minutes, percent: 0.0, resets: None, money: None });
         assert_eq!([l(300), l(10_080), l(1440), l(45), l(0)], ["5 hours", "Week", "1 day", "45 minutes", "Spending"]);
         assert_eq!([about(-5), about(59), about(3599), about(7300), about(200_000)], ["0 s", "59 s", "59 min", "2 h", "2 days"]);

@@ -7,7 +7,7 @@ use std::{collections::HashMap, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering
 use serde_json::Value;
 use tokio::{runtime, sync::Notify, time::Instant};
 
-use crate::{Task, direct::{quoted, sh}, meter::{self, Account, Told}, ssh::Access, work::Keep};
+use crate::{Task, desktop::{self, Caller}, direct::{Machine, quoted, sh}, meter::{self, Account, Told}, rdp::Desk, ssh::Access, work::Keep};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind { Claude, Codex, Gemini, OpenCode, Aider, Goose, Cursor, Copilot, Amp, Qwen }
@@ -55,6 +55,8 @@ pub enum Place {
     Elsewhere,
     /// It does not run at the moment.
     Nowhere,
+    /// On a remote desktop, which is on screen anyway.
+    Desktop,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -198,7 +200,7 @@ fn parse(text: &str) -> Found {
 /// The id at the end of the name of a file in which Codex keeps a conversation.
 fn conversation(file: &str) -> Option<String> { file.get(file.len().checked_sub(36)?..).filter(|s| s.chars().all(|c| c.is_ascii_hexdigit() || c == '-')).map(str::to_owned) }
 
-fn last(folder: &str) -> String { folder.trim_end_matches('/').rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("/").to_owned() }
+fn last(folder: &str) -> String { folder.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|n| !n.is_empty()).unwrap_or("/").to_owned() }
 
 /// Usage by conversation, and what is known of the accounts.
 fn usage(text: &str) -> (HashMap<String, Usage>, HashMap<Kind, Account>) {
@@ -229,8 +231,14 @@ fn usage(text: &str) -> (HashMap<String, Usage>, HashMap<Kind, Account>) {
 
 fn now() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) }
 
+/// How far the look at a desktop is, where a helper has to be started first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage { Off, Starting, On }
+
 #[derive(Clone, Debug, Default)]
 pub struct View {
+    /// Only for desktops.
+    pub stage: Option<Stage>,
     pub agents: Vec<Agent>,
     pub accounts: Vec<Account>,
     /// What can be started, and what keeps it running.
@@ -249,10 +257,11 @@ pub struct View {
 /// What the user wants, for the task that watches.
 #[derive(Default)]
 struct Wish { look: Notify, /// Somebody is looking at the list.
-    open: AtomicBool, meter: Mutex<Option<bool>> }
+    open: AtomicBool, /// The helper may be started on the desktop.
+    begin: AtomicBool, meter: Mutex<Option<bool>> }
 
 /// Watches the agents of one server until it is dropped.
-pub struct Agents { view: Arc<Mutex<View>>, wish: Arc<Wish>, _task: Task }
+pub struct Agents { view: Arc<Mutex<View>>, wish: Arc<Wish>, caller: Option<Caller>, _task: Task }
 
 impl Agents {
     /// Until the list is opened for the first time, this looks only at computers, and gives up at the first problem.
@@ -261,7 +270,7 @@ impl Agents {
         let (v, w) = (view.clone(), wish.clone());
         let task = rt.spawn(async move {
             let (mut used, mut known, mut counted) = (HashMap::new(), HashMap::new(), None::<Instant>);
-            let mut since: HashMap<String, (State, Option<i64>)> = HashMap::new();
+            let mut since = Since::new();
             let opened = async || while !w.open.load(Ordering::Relaxed) { w.look.notified().await };
             loop {
                 let Some(a) = access() else { return };
@@ -278,25 +287,16 @@ impl Agents {
                 let found = match sh(&site, include_str!("agents.sh"), &[]).await { Ok(Some(t)) if t.contains("RG:end") => Ok(parse(&t)), Ok(None) => return, Ok(_) => Err("the server did not answer in full".to_owned()), Err(e) => Err(format!("{e:#}")) };
                 let mut wait = 60;
                 match found {
-                    Ok(Found { agents: mut a, accounts: kinds, installed, keep }) => {
-                        if !kinds.is_empty() && counted.is_none_or(|t| t.elapsed() > Duration::from_secs(25)) {
+                    Ok(found) => {
+                        let a = &found.agents;
+                        if !found.accounts.is_empty() && counted.is_none_or(|t| t.elapsed() > Duration::from_secs(25)) {
                             let names: Vec<_> = a.iter().filter(|a| a.kind == Kind::Claude).filter_map(|a| a.session.as_deref()).filter(|s| s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).map(quoted).take(30).collect();
                             if let Ok(Some(t)) = sh(&site, &format!("set -- {}\n{}", names.join(" "), include_str!("usage.sh")), &[]).await { (used, known) = usage(&t) }
                             counted = Some(Instant::now());
                         }
                         let mut v = v.lock().expect("lock");
-                        for a in &mut a {
-                            a.usage = a.session.as_ref().and_then(|s| used.get(s)).cloned();
-                            a.since = match since.get(&a.key()) { Some((s, t)) if *s == a.state => *t, None if !v.known => None, _ => Some(now()) };
-                        }
-                        since = a.iter().map(|a| (a.key(), (a.state, a.since))).collect();
-                        if a.iter().any(|a| a.pid.is_some()) { wait = 10 }
-                        (v.installed, v.keep) = (installed, keep);
-                        v.accounts = meter::accounts(&kinds, &known);
-                        let old = std::mem::replace(&mut v.agents, a);
-                        let news: Vec<_> = if v.known { news(&old, &v.agents) } else { vec![] };
-                        v.news.extend(news);
-                        (v.known, v.problem) = (true, None);
+                        take(&mut v, found, &used, &known, &mut since);
+                        if v.agents.iter().any(|a| a.pid.is_some()) { wait = 10 }
                     }
                     Err(e) => { let first = { let mut v = v.lock().expect("lock"); v.problem = Some(e); !v.known }; wake(); if first { opened().await } }
                 }
@@ -305,7 +305,45 @@ impl Agents {
                 tokio::select! { () = tokio::time::sleep(Duration::from_secs(wait)) => {} () = w.look.notified() => counted = None }
             }
         });
-        Self { view, wish, _task: Task(task) }
+        Self { view, wish, caller: None, _task: Task(task) }
+    }
+
+    /// The same for a remote desktop. Nothing happens there before [`Self::begin`].
+    pub fn desktop(rt: &runtime::Handle, desk: Desk, helper: impl Fn(Machine) -> Option<Vec<u8>> + Send + Sync + 'static, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let (view, wish, caller) = (Arc::new(Mutex::new(View { stage: Some(Stage::Off), ..View::default() })), Arc::<Wish>::default(), Caller::default());
+        let (v, w, c) = (view.clone(), wish.clone(), caller.clone());
+        let task = rt.spawn(async move {
+            loop {
+                while !w.begin.swap(false, Ordering::Relaxed) { w.look.notified().await }
+                { let mut v = v.lock().expect("lock"); (v.stage, v.problem) = (Some(Stage::Starting), None) }
+                wake();
+                let mut since = HashMap::new();
+                let end = desktop::look(desk.clone(), &helper, &c, |t| {
+                    let (list, used) = t.split_once("RG:usage\n").unwrap_or((t, ""));
+                    let mut found = parse(list);
+                    // They are on screen there, and only the desktop itself can open them.
+                    for a in &mut found.agents { a.place = Place::Desktop }
+                    let (used, known) = usage(used);
+                    let mut v = v.lock().expect("lock");
+                    take(&mut v, found, &used, &known, &mut since);
+                    // RustGate's script for Claude Code does not run on Windows.
+                    for a in &mut v.accounts { if a.told == Told::Off { a.told = Told::Never } }
+                    v.stage = Some(Stage::On);
+                    drop(v);
+                    wake();
+                }).await;
+                { let mut v = v.lock().expect("lock"); v.stage = Some(Stage::Off); v.problem = end.err().map(|e| format!("{e:#}")); v.known = false; v.agents.clear() }
+                wake();
+            }
+        });
+        Self { view, wish, caller: Some(caller), _task: Task(task) }
+    }
+
+    /// Starts the helper on the desktop, through its Run window.
+    pub fn begin(&self) { self.wish.begin.store(true, Ordering::Relaxed); self.refresh() }
+
+    /// The way to the helper on a desktop.
+    pub fn caller(&self) -> Option<Caller> { self.caller.clone()
     }
 
     /// Whether the list is on screen, where it is kept up to date more often.
@@ -321,6 +359,24 @@ impl Agents {
     pub fn view(&self) -> std::sync::MutexGuard<'_, View> { self.view.lock().expect("lock") }
 
     pub fn refresh(&self) { self.wish.look.notify_one() }
+}
+
+/// The state of each agent, and when it came into it.
+type Since = HashMap<String, (State, Option<i64>)>;
+
+/// Shows what was found, and notes what is new.
+fn take(v: &mut View, found: Found, used: &HashMap<String, Usage>, known: &HashMap<Kind, Account>, since: &mut Since) {
+    let mut a = found.agents;
+    for a in &mut a {
+        a.usage = a.session.as_ref().and_then(|s| used.get(s)).cloned();
+        a.since = match since.get(&a.key()) { Some((s, t)) if *s == a.state => *t, None if !v.known => None, _ => Some(now()) };
+    }
+    *since = a.iter().map(|a| (a.key(), (a.state, a.since))).collect();
+    (v.installed, v.keep) = (found.installed, found.keep);
+    v.accounts = meter::accounts(&found.accounts, known);
+    let old = std::mem::replace(&mut v.agents, a);
+    if v.known { let n = news(&old, &v.agents); v.news.extend(n) }
+    (v.known, v.problem) = (true, None);
 }
 
 fn news(old: &[Agent], new: &[Agent]) -> Vec<Agent> {

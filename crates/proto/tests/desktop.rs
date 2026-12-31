@@ -6,7 +6,7 @@ mod common;
 use std::{path::Path, sync::{Arc, Mutex, mpsc::Receiver}, time::{Duration, Instant}};
 
 use rustgate_core::Protocol;
-use rustgate_proto::{Event, Events, direct::{Direct, End, Folder, Machine, Plan, Source, Step, Via}, rdp::{RdpOperation, RdpSession, Scancode}};
+use rustgate_proto::{Event, Events, agents::{Agents, Kind, Stage, State}, work::{self, How, Reach}, direct::{Direct, End, Folder, Machine, Plan, Source, Step, Via}, rdp::{RdpOperation, RdpSession, Scancode}};
 
 struct Desktop { s: RdpSession, rx: Receiver<Event>, user: &'static str }
 
@@ -39,6 +39,7 @@ fn sign_in(rt: &tokio::runtime::Runtime, user: &'static str) -> Desktop {
     let d = Desktop { s, rx, user };
     // The first sign-in takes its time. The desktop is ready once it starts programs.
     let mark = format!(r"C:\rgtest\{user}.txt");
+    let _ = std::fs::remove_file(&mark);
     for n in 0.. {
         rest(&d, 12);
         picture(&d, "1-signed-in");
@@ -69,6 +70,57 @@ fn mailbox(d: &Path) {
 }
 
 fn end(d: &Arc<Mutex<Desktop>>) -> End { let d = d.clone(); End::Desktop(Arc::new(move || d.lock().unwrap().s.desk.clone())) }
+
+/// Signs in first, as the tests run in the order of their names.
+#[test]
+#[ignore = "needs a Windows prepared for it"]
+fn finds_agents_on_a_desktop() {
+    let rt = common::runtime();
+    let d = sign_in(&rt, "rgone");
+    let put = |n: &str, t: &str| std::fs::write(Path::new(r"C:\rgtest").join(n), t).unwrap();
+    put("agents.json", r#"[{"kind":"background","cwd":"C:\\rgtest\\project","sessionId":"aa-1","name":"Shop","status":"waiting","startedAt":1767000000000}]"#);
+    put("claude.cmd", "@echo off\r\nif \"%1\"==\"agents\" (type C:\\rgtest\\agents.json) else (cd > C:\\rgtest\\started.txt)\r\n");
+    std::fs::copy(r"C:\Windows\System32\PING.EXE", r"C:\rgtest\codex.exe").unwrap();
+    // Made by this user, as git does not trust the folders of others.
+    put("prepare.cmd", "md \"%APPDATA%\\npm\"\r\ncopy C:\\rgtest\\claude.cmd \"%APPDATA%\\npm\"\r\nmd C:\\rgtest\\project\r\ncd /d C:\\rgtest\\project\r\ngit init -b work\r\necho one> a.txt\r\nstart \"\" /min C:\\rgtest\\codex.exe -n 600 127.0.0.1\r\n");
+    run(&rt, &d, r"cmd /c C:\rgtest\prepare.cmd > C:\rgtest\prepare.txt 2>&1");
+    rest(&d, 8);
+    println!("{}", std::fs::read_to_string(r"C:\rgtest\prepare.txt").unwrap_or_default());
+    let helper = std::fs::read(std::env::var_os("RUSTGATE_HELPER").unwrap()).unwrap();
+    let a = Agents::desktop(rt.handle(), d.s.desk.clone().unwrap(), move |m| (m == Machine::Windows).then(|| helper.clone()), || {});
+    rest(&d, 2);
+    assert_eq!(a.view().stage, Some(Stage::Off));
+    a.begin();
+    let start = Instant::now();
+    let v = loop {
+        rest(&d, 1);
+        let v = a.view().clone();
+        if v.stage == Some(Stage::On) { break v }
+        if v.problem.is_some() || start.elapsed() > Duration::from_secs(80) { picture(&d, "8-agents"); mailbox(d.s.desk.as_ref().unwrap().dir()); panic!("{v:?}") }
+    };
+    println!("the helper answers after {} s: {v:?}", start.elapsed().as_secs());
+    let of = |k| v.agents.iter().find(|a| a.kind == k).unwrap_or_else(|| panic!("{k:?} is missing"));
+    assert_eq!((of(Kind::Claude).state, of(Kind::Claude).name.as_str()), (State::Waiting, "Shop"));
+    assert!(of(Kind::Codex).pid.is_some() && v.installed.contains(&Kind::Claude));
+    let to = a.caller().unwrap();
+    // The answers come while this thread keeps the desktop alive.
+    let ask = |f: std::pin::Pin<Box<dyn Future<Output = String> + Send>>| { let t = rt.spawn(f); while !t.is_finished() { rest(&d, 1) } rt.block_on(t).unwrap() };
+    let folder = r"C:\rgtest\project";
+    let r = to.clone();
+    let text = ask(Box::pin(async move {
+        let c = work::changes(Reach::Desktop(r.clone()), folder).await.unwrap();
+        assert_eq!((c.branch.as_str(), c.files.len(), c.files[0].path.as_str(), c.files[0].how), ("work", 1, "a.txt", How::Added));
+        work::difference(Reach::Desktop(r), folder, &c.files[0]).await.unwrap()
+    }));
+    assert!(text.contains("+one"), "{text}");
+    ask(Box::pin(async move { work::start_there(to, "claude", folder).await.unwrap(); String::new() }));
+    rest(&d, 4);
+    picture(&d, "9-started");
+    assert_eq!(std::fs::read_to_string(r"C:\rgtest\started.txt").unwrap().trim(), folder);
+    drop(a);
+    run(&rt, &d, "taskkill /f /im codex.exe");
+    rest(&d, 3);
+}
 
 #[test]
 #[ignore = "needs a Windows prepared for it"]

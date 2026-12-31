@@ -3,10 +3,10 @@
 use std::sync::{Arc, Mutex};
 
 use egui::{FontId, RichText, Ui, vec2};
-use rustgate_proto::{ssh::Access, work::{self, Change, Changes, How}};
+use rustgate_proto::work::{self, Change, Changes, How, Reach};
 use tokio::runtime::Handle;
 
-use crate::theme::{self, icon};
+use crate::{agents::sentence, theme::{self, icon}};
 
 /// Something that a server is being asked for.
 struct Answer<T>(Arc<Mutex<Option<Result<T, String>>>>);
@@ -20,22 +20,22 @@ impl<T: Send + 'static> Answer<T> {
     }
 }
 
-pub struct ChangesView { name: String, folder: String, list: Answer<Changes>, chosen: Option<Change>, difference: Option<Answer<String>> }
+pub struct ChangesView { name: String, folder: String, list: Answer<Changes>, chosen: Option<Change>, difference: Option<Answer<String>>, /** Files can be opened in the editor. */ edits: bool }
 
 impl ChangesView {
-    pub fn open(name: String, folder: String, rt: &Handle, ctx: &egui::Context, access: Access) -> Self {
-        let f = folder.clone();
-        Self { name, list: Answer::wait(rt, ctx, async move { work::changes(access, &f).await }), folder, chosen: None, difference: None }
+    pub fn open(name: String, folder: String, rt: &Handle, ctx: &egui::Context, to: Reach) -> Self {
+        let (f, edits) = (folder.clone(), matches!(to, Reach::Server(_)));
+        Self { edits, name, list: Answer::wait(rt, ctx, async move { work::changes(to, &f).await }), folder, chosen: None, difference: None }
     }
 
-    fn choose(&mut self, c: Change, rt: &Handle, ctx: &egui::Context, access: Access) {
+    fn choose(&mut self, c: Change, rt: &Handle, ctx: &egui::Context, to: Reach) {
         let (f, of) = (self.folder.clone(), c.clone());
-        self.difference = Some(Answer::wait(rt, ctx, async move { work::difference(access, &f, &of).await }));
+        self.difference = Some(Answer::wait(rt, ctx, async move { work::difference(to, &f, &of).await }));
         self.chosen = Some(c);
     }
 
     /// Returns whether it stays open, and the path of a file to edit.
-    pub fn ui(&mut self, ctx: &egui::Context, rt: &Handle, access: impl Fn() -> Access) -> (bool, Option<String>) {
+    pub fn ui(&mut self, ctx: &egui::Context, rt: &Handle, to: impl Fn() -> Option<Reach>) -> (bool, Option<String>) {
         let (mut open, mut edit, mut again, mut choose) = (true, None, false, None);
         let room = ctx.content_rect().size();
         let size = vec2((room.x - 80.0).clamp(300.0, 1100.0), (room.y - 110.0).clamp(200.0, 720.0));
@@ -73,7 +73,7 @@ impl ChangesView {
                 ui.vertical(|ui| {
                     let Some(f) = &self.chosen else { return };
                     ui.horizontal(|ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if f.how != How::Removed && ui.button(format!("{}  Edit", icon::PENCIL_SIMPLE)).on_hover_text("Opens the file in the editor").clicked() { edit = Some(format!("{}/{}", c.top.trim_end_matches('/'), f.path)); open = false }
+                        if self.edits && f.how != How::Removed && ui.button(format!("{}  Edit", icon::PENCIL_SIMPLE)).on_hover_text("Opens the file in the editor").clicked() { edit = Some(format!("{}/{}", c.top.trim_end_matches('/'), f.path)); open = false }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(theme::name(&f.path, 14.0, Some(ui.visuals().strong_text_color()))).truncate()).on_hover_text(&f.path));
                     }));
                     let d = self.difference.as_ref().map(|d| d.0.lock().expect("lock"));
@@ -86,13 +86,11 @@ impl ChangesView {
             });
         });
         if modal.should_close() { open = false }
-        if again { *self = Self::open(std::mem::take(&mut self.name), self.folder.clone(), rt, ctx, access()) }
-        if let Some(c) = choose { self.choose(c, rt, ctx, access()) }
+        if again && let Some(to) = to() { *self = Self::open(std::mem::take(&mut self.name), self.folder.clone(), rt, ctx, to) }
+        if let Some(c) = choose && let Some(to) = to() { self.choose(c, rt, ctx, to) }
         (open, edit)
     }
 }
-
-fn sentence(t: &str) -> String { let mut c = t.chars(); c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect()) }
 
 fn lines(ui: &mut Ui, (added, removed): (u32, u32)) {
     if added > 0 { ui.label(RichText::new(format!("+{added}")).size(12.5).color(theme::ok(ui))); }

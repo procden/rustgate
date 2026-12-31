@@ -7,8 +7,6 @@ use tokio::sync::Notify;
 
 use crate::{Existing, Folder, Job, Link, Phase, Role, Source, Try, VERSION, copy::{self, Ask, Final, Shared, Taker}, file, link::{self, Keep, Open}, read, write};
 
-/// Named by whoever works on a copy now. An older process that still hangs on a dead connection gives way.
-const TURN: &str = "turn";
 const LOG: &str = "log";
 
 pub fn now() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) }
@@ -86,7 +84,7 @@ fn attend(dir: PathBuf, turn: String, until: i64, s: Shared, stop: Arc<Notify>) 
                     Err(e) => { let e = format!("the status cannot be written: {e}"); if e != trouble { note(&e); trouble = e } }
                 }
             }
-            let other = std::fs::read_to_string(dir.join(TURN)).is_ok_and(|t| !t.is_empty() && t != turn);
+            let other = std::fs::read_to_string(dir.join(file::TURN)).is_ok_and(|t| !t.is_empty() && t != turn);
             if dir.join(file::STOP).exists() || other || now() > until { stop.notify_one() }
             n += 1;
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -187,7 +185,7 @@ pub async fn work_on(dir: &Path, served: bool) -> Result<()> {
     let work = work(dir, &j.id)?;
     let s = Shared::default();
     let turn = format!("{} {:?}", std::process::id(), SystemTime::now());
-    let _ = std::fs::write(dir.join(TURN), &turn);
+    let _ = std::fs::write(dir.join(file::TURN), &turn);
     let stop = Arc::new(Notify::new());
     let ssh = link::has_ssh().await;
     s.with(|s| s.ssh = ssh);
@@ -207,7 +205,7 @@ pub async fn work_on(dir: &Path, served: bool) -> Result<()> {
     // From here on nobody else writes the status.
     attends.abort();
     let _ = attends.await;
-    let mine = std::fs::read_to_string(dir.join(TURN)).map_or(true, |t| t == turn);
+    let mine = std::fs::read_to_string(dir.join(file::TURN)).map_or(true, |t| t == turn);
     s.with(|s| match &end {
         Some(Ok(())) => s.phase = Phase::Done,
         Some(Err(e)) if e.is::<Final>() => s.phase = Phase::Failed(format!("{e:#}")),

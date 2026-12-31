@@ -3,6 +3,8 @@
 //! RustGate puts this small program on both servers, together with a folder that serves as a mailbox: it
 //! writes there what is to be done, and reads how far it is. The two programs then talk to each other
 //! alone, so the copy goes on even when RustGate is closed.
+//!
+//! On a Windows desktop it can also tell which AI agents run there, while the user looks at them.
 
 #[cfg(feature = "engine")]
 pub mod copy;
@@ -12,6 +14,8 @@ pub mod keys;
 pub mod link;
 #[cfg(feature = "engine")]
 pub mod run;
+#[cfg(feature = "engine")]
+pub mod watch;
 
 use std::{io, path::Path};
 
@@ -32,6 +36,12 @@ pub mod file {
     pub const HOSTS: &str = "hosts";
     /// The public half of the temporary key, which is let in.
     pub const ALLOW: &str = "allow";
+    /// Named by whoever works here now. An older process that still hangs on a dead connection gives way.
+    pub const TURN: &str = "turn";
+    /// The AI agents on a desktop, what RustGate asks for there, and the answer.
+    pub const AGENTS: &str = "agents.txt";
+    pub const ORDER: &str = "order.json";
+    pub const SAID: &str = "said.txt";
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +147,20 @@ pub enum Via {
     Direct,
     /// Through a relay, which only sees encrypted data.
     Relay,
+}
+
+/// Something the user wants from the agents on a desktop. A higher number is a new wish.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Order { pub number: u32, pub wish: Wish }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Wish {
+    /// What differs from the last commit in this folder.
+    Changes { folder: String },
+    /// How one file differs.
+    Difference { folder: String, path: String, new: bool },
+    /// Opens a window with an agent.
+    Start { program: String, folder: String },
 }
 
 /// Reads one file of a mailbox. `None` if it is not there or was only written in part.

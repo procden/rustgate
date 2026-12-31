@@ -8,6 +8,7 @@
 - If you want it, notifications of Windows and of the Linux desktop when an agent needs you or has finished, while RustGate is not in front. A click leads to the agent. While RustGate is locked they do not say what the agent works on. They are off until you turn them on with the bell in the panel, or in **Settings > AI agents**, each kind on its own. Codex does not tell when it waits for an answer, so for Codex there is only the message that it has finished.
 - **New** in the panel starts an agent in the folder you choose. If tmux or screen is on the server, it goes on when the connection ends, and is opened again from the list.
 - What an agent has changed: a button on each agent lists the files that differ from the last commit in its folder, with every changed line, and opens them in the editor. This needs git on the server.
+- The same panel for remote desktops with Windows: **Look for agents** starts a small program there, without an administrator, which ends with the connection. Nothing is started before you press that button. Agents that run inside WSL are not seen yet.
 - A picture on the clipboard, such as a screenshot, can be pasted into an SSH terminal. After a question it goes to the server, and its path is typed for the agent to look at. Pictures are readable by you alone there and go away after a week, when the next one is sent.
 
 ### Fixed

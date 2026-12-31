@@ -9,7 +9,7 @@ fn main() -> std::process::ExitCode {
     let (what, dir) = match args.as_slice() {
         [v] if v == "version" => { println!("{}", rustgate_courier::VERSION); return 0.into() }
         [what, dir] => (what.to_string_lossy().into_owned(), PathBuf::from(dir)),
-        _ => { eprintln!("RustGate starts this program by itself, to copy files between two servers."); return 2.into() }
+        _ => { eprintln!("RustGate starts this program by itself, to copy files between two servers or to look for AI agents."); return 2.into() }
     };
     std::panic::set_hook(Box::new(|p| { eprintln!("{p}"); run::note(&format!("{p}")) }));
     run::note(&format!("starts: {what}"));
@@ -22,6 +22,7 @@ fn main() -> std::process::ExitCode {
     };
     let end = match what.as_str() {
         "run" => work(false),
+        "watch" => rustgate_courier::watch::watch(&dir),
         #[cfg(unix)]
         "serve" => work(true),
         #[cfg(unix)]

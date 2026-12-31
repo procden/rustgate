@@ -165,10 +165,8 @@ impl Side {
                 let dir = desk.dir().join(&self.id);
                 std::fs::create_dir(&dir)?;
                 self.box_ = Mailbox::Desktop(dir.clone());
-                // Copied there first: a program that runs from this computer would stop when the connection breaks.
-                let name = format!("courier-{}.exe", short(&program));
-                let script = ["@echo off", r#"set "d=%LOCALAPPDATA%\RustGate""#, r#"md "%d%" 2>nul"#, &format!(r#"if not exist "%d%\{name}" copy /y "%~dp0courier.exe" "%d%\{name}.new" >nul && move /y "%d%\{name}.new" "%d%\{name}" >nul"#), &format!(r#"start "" "%d%\{name}" run "%~dp0.""#), ""].join("\r\n");
-                for (n, d) in [("courier.exe", &program[..]), ("go.cmd", script.as_bytes()), (file::JOB, &job)] { std::fs::write(dir.join(n), d)? }
+                std::fs::write(dir.join(file::JOB), &job)?;
+                lay(&dir, &program, "run")?;
                 self.share = Some(desk.share());
                 // Windows needs a moment to show the new drive.
                 tokio::time::sleep(Duration::from_secs(3)).await;
@@ -180,7 +178,7 @@ impl Side {
     async fn start(&self) -> Result<()> {
         match (&self.box_, &self.end) {
             (Mailbox::Server { dir, helper }, _) => { sh(&*self.site().await.context("the connection is not open")?, &format!("{} start {}", quoted(helper), quoted(dir)), &[]).await?.context("the connection broke")?; }
-            (Mailbox::Desktop(_), End::Desktop(f)) => f().context("the remote desktop is not connected")?.start(&format!(r"cmd /c \\tsclient\{}\{}\go.cmd", crate::rdp::DESK_NAME, self.id)).await,
+            (Mailbox::Desktop(_), End::Desktop(f)) => f().context("the remote desktop is not connected")?.start(&command(&self.id)).await,
             _ => {}
         }
         Ok(())
@@ -226,6 +224,18 @@ impl Side {
         self.share = None;
     }
 }
+
+/// Puts the helper into a folder that a desktop shares, with a script that starts it there.
+pub(crate) fn lay(dir: &std::path::Path, program: &[u8], what: &str) -> std::io::Result<()> {
+    // Copied there first: a program that runs from this computer would stop when the connection breaks.
+    let name = format!("courier-{}.exe", short(program));
+    let script = ["@echo off", r#"set "d=%LOCALAPPDATA%\RustGate""#, r#"md "%d%" 2>nul"#, &format!(r#"if not exist "%d%\{name}" copy /y "%~dp0courier.exe" "%d%\{name}.new" >nul && move /y "%d%\{name}.new" "%d%\{name}" >nul"#), &format!(r#"start "" "%d%\{name}" {what} "%~dp0.""#), ""].join("\r\n");
+    std::fs::write(dir.join("courier.exe"), program)?;
+    std::fs::write(dir.join("go.cmd"), script)
+}
+
+/// What starts it, for the Run window.
+pub(crate) fn command(id: &str) -> String { format!(r"cmd /c \\tsclient\{}\{id}\go.cmd", crate::rdp::DESK_NAME) }
 
 fn short(program: &[u8]) -> String { use sha2::Digest as _; sha2::Sha256::digest(program).iter().take(6).map(|b| format!("{b:02x}")).collect() }
 

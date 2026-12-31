@@ -4,7 +4,7 @@ use std::{path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}, mpsc:
 
 use egui::{Align, Key, Layout, Modifiers, RichText, Ui, ViewportId};
 use rustgate_core::{Connection, Protocol, Secret, model::{AgentSettings, FileSettings, Snippet, TerminalSettings}, trust::TrustStore};
-use rustgate_proto::{agents::{Agent, Agents}, Event, Events, Identity, Prompt, files::{FilesSession, Options, Unfinished}, rdp::{Left, RdpOperation, RdpSession, Scancode}, routeros::RouterSession, ssh::SshSession, telnet::TelnetSession, terminal::{Console, Shell, Size}, vnc::VncSession};
+use rustgate_proto::{agents::{Agent, Agents}, Event, Events, Identity, Prompt, files::{FilesSession, Options, Unfinished}, rdp::{Left, RdpOperation, RdpSession, Scancode}, routeros::RouterSession, ssh::SshSession, telnet::TelnetSession, terminal::{Console, Shell, Size}, vnc::VncSession, work::{self, Reach}};
 use tokio::runtime::Handle;
 
 use crate::{agents::Start, changes::ChangesView, downloads::Card, explorer::Explorer, keys, router::RouterView, screen::{FULL_SCREEN, ScreenView}, sidebar::item, term::TermView, theme::{self, icon}, transfers::What};
@@ -31,8 +31,22 @@ pub struct Look {
 type Pictures = Arc<Mutex<Vec<Result<String, String>>>>;
 
 /// Terminal and files over one SSH connection.
-struct Ssh { s: Arc<SshSession>, /// Watched from when they are first shown until the tab ends, so that there is news of them while they are hidden.
-    agents: Option<Agents>, agents_on: bool, /** Whether the question about the usage of Claude is on screen. */ asking: bool, start: Option<Start>, changes: Option<ChangesView>, /** Pictures on their way to the server, and where they are once they arrive. */ pictures: Pictures, rt: Handle, terminal: Option<(Console, TermView)>, files: Option<Box<Explorer>>, terminal_on: bool, files_on: bool, /** The files are only there for the editor. */ editing: bool }
+struct Ssh { s: Arc<SshSession>, /** Pictures on their way to the server, and where they are once they arrive. */ pictures: Pictures, rt: Handle, terminal: Option<(Console, TermView)>, files: Option<Box<Explorer>>, terminal_on: bool, files_on: bool, /** The files are only there for the editor. */ editing: bool }
+
+/// The AI agents at the other end, and what is open about them.
+#[derive(Default)]
+struct Panel {
+    /// Watched from when they are first shown until the session ends, so that there is news of them while they are hidden.
+    agents: Option<Agents>,
+    on: bool,
+    /// Whether the question about the usage of Claude is on screen.
+    asking: bool,
+    start: Option<Start>,
+    changes: Option<ChangesView>,
+    /// What came of starting an agent on a desktop.
+    started: Arc<Mutex<Option<String>>>,
+    rt: Option<Handle>,
+}
 
 enum Session {
     Ssh(Box<Ssh>),
@@ -91,6 +105,7 @@ pub struct Tab {
     untrusted: Option<Identity>,
     prompt: Option<(Prompt, Vec<String>)>,
     session: Option<Session>,
+    panel: Panel,
     events: Option<Receiver<Event>>,
     /// User name and password typed for this tab only. Never written to the vault.
     entered: Option<(String, Secret)>,
@@ -131,7 +146,7 @@ impl Tab {
     pub fn new(c: Connection) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
-            id: NEXT.fetch_add(1, Ordering::Relaxed), c, state: State::Connecting("Connecting".into()), since: None, untrusted: None, prompt: None, session: None, events: None, entered: None, left: vec![], left_rdp: Left::default(), form: None,
+            id: NEXT.fetch_add(1, Ordering::Relaxed), c, state: State::Connecting("Connecting".into()), since: None, untrusted: None, prompt: None, session: None, panel: Panel::default(), events: None, entered: None, left: vec![], left_rdp: Left::default(), form: None,
             window: Arc::new(Mutex::new(ViewportId::ROOT)), out: vec![], run: None, retry: None, tries: 0, bar_until: Instant::now(), pinned: false, keep: None, on_top: false, downloads_dir: String::new(), own_offer: None, choosing: None,
         }
     }
@@ -141,6 +156,7 @@ impl Tab {
 
     /// Ends the session, but keeps what a next one can go on with.
     fn end(&mut self) {
+        self.panel = Panel { on: self.panel.on, ..Panel::default() };
         match self.session.take() {
             Some(Session::Files(f)) => self.left = f.unfinished(),
             Some(Session::Ssh(x)) => if let Some(f) = x.files { self.left = f.unfinished() },
@@ -181,11 +197,12 @@ impl Tab {
             self.state = State::Closed(None);
             return;
         }
+        self.panel = Panel { on: self.panel.on, rt: Some(rt.clone()), ..Panel::default() };
         self.session = Some(match c.protocol {
             Protocol::Ssh | Protocol::Sftp => {
                 let files = c.protocol == Protocol::Sftp;
                 let s = Arc::new(SshSession::open(rt, c, trust, events));
-                let mut x = Ssh { s, agents: None, agents_on: false, asking: false, start: None, changes: None, pictures: Arc::default(), rt: rt.clone(), terminal: None, files: None, terminal_on: !files, files_on: files, editing: false };
+                let mut x = Ssh { s, pictures: Arc::default(), rt: rt.clone(), terminal: None, files: None, terminal_on: !files, files_on: files, editing: false };
                 // The files come back too if they were being copied.
                 if !self.left.is_empty() { x.files_on = true }
                 if self.run.is_some() { (x.terminal_on, x.files_on) = (true, false) }
@@ -225,7 +242,7 @@ impl Tab {
     }
 
     /// Opens the list of the agents on this server.
-    pub fn show_agents(&mut self) { if let Some(Session::Ssh(x)) = &mut self.session { x.agents_on = true } }
+    pub fn show_agents(&mut self) { self.panel.on = true }
 
     /// Whether the terminal is on screen, in which one of the agents may run.
     pub fn shows_terminal(&self) -> bool { matches!(&self.session, Some(Session::Ssh(x)) if x.terminal_on) }
@@ -271,8 +288,9 @@ impl Tab {
         self.watch_offer();
         if let Some(found) = self.choosing.as_ref().and_then(|d| d.done()) { self.choosing = None; self.offer_own(&found) }
         if let Some(Session::Ssh(x)) = &mut self.session && let Some(f) = &mut x.files { self.out.extend(f.said.drain(..).map(|(bad, t)| Request::Say(bad, t))) }
-        if let Some(Session::Ssh(x)) = &mut self.session && self.c.protocol == Protocol::Ssh && look.agents.any() && matches!(self.state, State::Connected) { x.watch(ctx, &self.window) }
-        if let Some(Session::Ssh(x)) = &self.session && let Some(a) = &x.agents {
+        // On a desktop this does nothing before the user says so.
+        if matches!(self.state, State::Connected) && (self.panel.on || look.agents.any() && self.c.protocol == Protocol::Ssh) { self.watch(ctx) }
+        if let Some(a) = &self.panel.agents {
             let news = std::mem::take(&mut a.view().news);
             self.out.extend(news.into_iter().map(Request::News));
         }
@@ -402,6 +420,7 @@ impl Tab {
         }
         let connecting = matches!(self.state, State::Connecting(_));
         let mut paste = false;
+        if !connecting { self.agents(ui, look) }
         match &mut self.session {
             _ if connecting => { ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.36);
@@ -411,31 +430,6 @@ impl Tab {
                 ui.weak(self.c.address());
             }); }
             Some(Session::Ssh(x)) => {
-                if let Some(a) = &x.agents { a.open(x.agents_on) }
-                if x.agents_on && let Some(a) = &x.agents {
-                    let wide = ui.available_width();
-                    let r = egui::Panel::right(ui.scope_id().with("agents")).frame(egui::Frame::new().fill(ui.visuals().panel_fill)).default_size(330.0).size_range(240.0..=(wide - 200.0).clamp(250.0, 560.0)).show(ui, |ui| crate::agents::ui(ui, a, look.agents)).inner;
-                    match r {
-                        Some(crate::agents::Do::Open { name, command }) => self.out.push(Request::Run { name, command }),
-                        Some(crate::agents::Do::Look) => { x.terminal_on = true; x.open(&self.c, look); if let Some((_, v)) = &mut x.terminal { v.focus() } }
-                        Some(crate::agents::Do::Ask) => x.asking = true,
-                        Some(crate::agents::Do::Start) => x.start = Some(Start::new(x.terminal.as_ref().and_then(|(t, v)| v.folder(&t.shell)))),
-                        Some(crate::agents::Do::Changes { name, folder }) => x.changes = Some(ChangesView::open(name, folder, &x.rt, ui.ctx(), x.s.access())),
-                        Some(crate::agents::Do::Tell(s)) => self.out.push(Request::Tell(s)),
-                        None => {}
-                    }
-                }
-                if x.asking && let Some(a) = &x.agents && let Some(yes) = crate::agents::ask(ui.ctx(), self.c.display_name()) { x.asking = false; if yes { a.meter(true) } }
-                if let Some(s) = &mut x.start && let Some(a) = &x.agents {
-                    let (open, what) = s.ui(ui.ctx(), a);
-                    if let Some(crate::agents::Do::Open { name, command }) = what { self.out.push(Request::Run { name, command }) }
-                    if !open { x.start = None }
-                }
-                if let Some(c) = &mut x.changes {
-                    let (open, edit) = c.ui(ui.ctx(), &x.rt, || x.s.access());
-                    if !open { x.changes = None }
-                    if edit.is_some() { x.terminal_on = true; x.open(&self.c, look); if let Some((_, v)) = &mut x.terminal { v.open = edit } }
-                }
                 self.out.extend(x.pictures(ui.ctx()));
                 x.ui(ui, self.id, &self.c, look);
             }
@@ -456,6 +450,79 @@ impl Tab {
         self.drop_on_desktop(ui);
         self.wishes();
         if let Some(z) = self.terminal().and_then(|(_, v)| v.zoom.take()) { self.zoom(z, look) }
+    }
+
+    /// Begins to watch the agents at the other end.
+    fn watch(&mut self, ctx: &egui::Context) {
+        if self.panel.agents.is_some() { return }
+        let Some(rt) = &self.panel.rt else { return };
+        let (ctx, window) = (ctx.clone(), self.window.clone());
+        let wake = move || ctx.request_repaint_of(*window.lock().expect("lock"));
+        self.panel.agents = match &self.session {
+            Some(Session::Ssh(x)) => { let s = Arc::downgrade(&x.s); Some(Agents::start(rt, move || s.upgrade().map(|s| s.access()), wake)) }
+            Some(Session::Rdp(s, ..)) if self.direct().is_ok() => s.desk.clone().map(|d| Agents::desktop(rt, d, crate::helpers::get, wake)),
+            _ => None,
+        };
+    }
+
+    /// The panel with the agents, and the questions that belong to it.
+    fn agents(&mut self, ui: &mut Ui, look: &Look) {
+        use crate::agents::Do;
+        let (p, ctx) = (&mut self.panel, ui.ctx().clone());
+        let (Some(a), Some(rt)) = (&p.agents, &p.rt) else { return };
+        a.open(p.on);
+        let there = a.caller();
+        let server = if let Some(Session::Ssh(x)) = &self.session { Some(x.s.clone()) } else { None };
+        // Each way to a server is good for one question.
+        let to = || there.clone().map(Reach::Desktop).or_else(|| server.as_ref().map(|s| Reach::Server(s.access())));
+        let mut wants = vec![];
+        if p.on {
+            let wide = ui.available_width();
+            wants.extend(egui::Panel::right(ui.scope_id().with("agents")).frame(egui::Frame::new().fill(ui.visuals().panel_fill)).default_size(330.0).size_range(240.0..=(wide - 200.0).clamp(250.0, 560.0)).show(ui, |ui| crate::agents::ui(ui, a, look.agents)).inner);
+        }
+        if p.asking && let Some(yes) = crate::agents::ask(&ctx, self.c.display_name()) { p.asking = false; if yes { a.meter(true) } }
+        if let Some(s) = &mut p.start {
+            let (open, what) = s.ui(&ctx, a);
+            wants.extend(what);
+            if !open { p.start = None }
+        }
+        let mut edit = None;
+        if let Some(c) = &mut p.changes {
+            let (open, file) = c.ui(&ctx, rt, &to);
+            if !open { p.changes = None }
+            edit = file;
+        }
+        if let Some(e) = p.started.lock().expect("lock").take() { self.out.push(Request::Say(true, format!("The agent did not start: {e}"))) }
+        for w in wants {
+            match w {
+                Do::Open { name, command } => self.out.push(Request::Run { name, command }),
+                Do::There { program, folder } => if let Some(c) = &there {
+                    let (c, said, ctx) = (c.clone(), p.started.clone(), ctx.clone());
+                    rt.spawn(async move { if let Err(e) = work::start_there(c, program, &folder).await { *said.lock().expect("lock") = Some(format!("{e:#}")); ctx.request_repaint() } });
+                },
+                Do::Begin => a.begin(),
+                Do::Look => if let Some(Session::Ssh(x)) = &mut self.session { x.terminal_on = true; x.open(&self.c, look); if let Some((_, v)) = &mut x.terminal { v.focus() } },
+                Do::Ask => p.asking = true,
+                Do::Start => p.start = Some(Start::new(match &self.session { Some(Session::Ssh(x)) => x.terminal.as_ref().and_then(|(t, v)| v.folder(&t.shell)), _ => None })),
+                Do::Changes { name, folder } => if let Some(to) = to() { p.changes = Some(ChangesView::open(name, folder, rt, &ctx, to)) },
+                Do::Tell(s) => self.out.push(Request::Tell(s)),
+            }
+        }
+        if edit.is_some() && let Some(Session::Ssh(x)) = &mut self.session { x.terminal_on = true; x.open(&self.c, look); if let Some((_, v)) = &mut x.terminal { v.open = edit } }
+    }
+
+    /// The button for them in the bar.
+    fn agents_button(&mut self, ui: &mut Ui, narrow: bool) {
+        let able = match &self.session { Some(Session::Ssh(_)) => Ok(()), Some(Session::Rdp(..)) => self.direct(), _ => return };
+        let n = self.panel.agents.as_ref().map_or(0, crate::agents::waiting);
+        let help = match able { Err(why) => why.into(), Ok(()) if n > 0 => format!("{} for you", theme::count(n, "agent waits", "agents wait")), Ok(()) => "Show or hide the AI agents here, such as Claude Code".into() };
+        let r = ui.add_enabled_ui(able.is_ok(), |ui| theme::toggle(ui, self.panel.on && able.is_ok(), icon::ROBOT, if narrow { "" } else { "Agents" }, &help)).inner;
+        if n > 0 { theme::badge(ui, r.rect, n) }
+        if r.on_disabled_hover_text(help).clicked() {
+            self.panel.on = !self.panel.on;
+            self.watch(ui.ctx());
+            if let Some((_, v)) = self.terminal() { v.focus() }
+        }
     }
 
     /// Says when the next attempt is made. Returns whether there will be one.
@@ -528,20 +595,12 @@ impl Tab {
             self.send_menu(ui, look, narrow);
             self.tools_menu(ui, look, narrow);
             self.display_menu(ui, look, place, narrow);
+            self.agents_button(ui, narrow);
             match &mut self.session {
                 Some(Session::Router(..)) => if ui.button(format!("{}  WinBox", icon::ARROW_SQUARE_OUT)).on_hover_text("Open this router in WinBox").clicked() { self.out.push(Request::Winbox) },
                 Some(Session::Ssh(x)) => {
                     let ftp = self.c.protocol == Protocol::Sftp;
                     let (on, g, t, help) = if ftp { (x.terminal_on, icon::TERMINAL_WINDOW, "Terminal", "Show or hide a terminal on this server") } else { (x.files_on, icon::FOLDERS, "Files", "Show or hide the files of this server (SFTP)") };
-                    let n = x.agents.as_ref().map_or(0, crate::agents::waiting);
-                    let waits = if n > 0 { format!("{} for you", theme::count(n, "agent waits", "agents wait")) } else { "Show or hide the AI agents on this server, such as Claude Code".into() };
-                    let r = theme::toggle(ui, x.agents_on, icon::ROBOT, if narrow { "" } else { "Agents" }, &waits);
-                    if n > 0 { theme::badge(ui, r.rect, n) }
-                    if r.clicked() {
-                        x.agents_on = !x.agents_on;
-                        x.watch(ui.ctx(), &self.window);
-                        if let Some((_, v)) = &mut x.terminal { v.focus() }
-                    }
                     if theme::toggle(ui, on, g, if narrow { "" } else { t }, help).clicked() {
                         if ftp { x.terminal_on = !on } else { x.files_on = !on }
                         x.editing = false;
@@ -687,7 +746,6 @@ impl Tab {
 }
 
 impl Ssh {
-    /// Starts whatever is switched on and not running yet.
     /// Sends the pictures that were pasted, and types where they are once they have arrived.
     fn pictures(&mut self, ctx: &egui::Context) -> Vec<Request> {
         let Some((t, v)) = &mut self.terminal else { return vec![] };
@@ -708,13 +766,7 @@ impl Ssh {
         out
     }
 
-    /// Begins to watch the agents on this server.
-    fn watch(&mut self, ctx: &egui::Context, window: &Arc<Mutex<ViewportId>>) {
-        if self.agents.is_some() { return }
-        let (s, ctx, window) = (Arc::downgrade(&self.s), ctx.clone(), window.clone());
-        self.agents = Some(Agents::start(&self.rt, move || s.upgrade().map(|s| s.access()), move || ctx.request_repaint_of(*window.lock().expect("lock"))));
-    }
-
+    /// Starts whatever is switched on and not running yet.
     fn open(&mut self, c: &Connection, look: &Look) {
         if self.terminal_on && self.terminal.is_none() { self.terminal = Some((self.s.shell(SIZE), TermView::new())) }
         if (self.files_on || self.editing) && self.files.is_none() { self.files = Some(Box::new(Explorer::new(self.s.files(options(&look.files)), c, look.files.clone(), c.protocol == Protocol::Sftp))) }

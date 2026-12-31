@@ -6,6 +6,7 @@
 //! there the router proves during sign-in that it knows the password.
 
 pub mod agents;
+pub mod desktop;
 pub mod direct;
 pub mod files;
 pub mod framebuffer;

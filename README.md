@@ -56,7 +56,7 @@ RustGate asks GitHub once a day whether there is a new version, and shows **Upda
 - **Own window:** drag a tab to the middle, or press Ctrl+Shift+D. The same key puts it back.
 - **Edit before sending:** press Ctrl+Shift+E while you type in a terminal, or choose **Edit** above it. What you have typed opens in a text field. Ctrl+Enter sends it, **Put back** leaves it in the terminal, and Esc cancels.
 - **Edit files:** choose **Edit**, **A file on this server…** and type a part of the name, or right-click a selected name in the terminal. Ctrl+S saves. If somebody else changed the file meanwhile, RustGate asks first.
-- **AI agents:** **Agents** above an SSH terminal lists the agents on that server, with what they are doing and how much of your plan is used. **New** starts one that goes on when the connection ends, if tmux or screen is there. The arrows on an agent show what has changed in its folder since the last commit.
+- **AI agents:** **Agents** above an SSH terminal lists the agents on that server, with what they are doing and how much of your plan is used. **New** starts one that goes on when the connection ends, if tmux or screen is there. The arrows on an agent show what has changed in its folder since the last commit. On a remote desktop, **Look for agents** starts a small program there that tells the same.
 - **Show a screenshot to an agent:** take it, then press Ctrl+V in the SSH terminal. RustGate asks, puts the picture on the server, and types its path.
 - **Full screen:** double-click a tab, or press Ctrl+Alt+Enter. Move the pointer to the top edge to see the bar.
 - **The same server again:** **Tools**, **Duplicate**, or **Open in a new tab** in the list.

@@ -2,7 +2,12 @@
 
 use anyhow::{Context as _, Result, bail};
 
-use crate::{direct::{quoted, sh}, ssh::Access};
+use rustgate_courier::Wish;
+
+use crate::{desktop::Caller, direct::{quoted, sh}, ssh::Access};
+
+/// Where the agents are.
+pub enum Reach { Server(Access), Desktop(Caller) }
 
 const GONE: &str = "the connection broke";
 
@@ -53,7 +58,9 @@ echo RG:lines; g diff --no-ext-diff --no-textconv --no-renames --numstat -z $h |
 }
 
 /// What differs from the last commit in the project that holds this folder.
-pub async fn changes(access: Access, folder: &str) -> Result<Changes> { read(&run(access, &listing(folder), &[]).await?) }
+pub async fn changes(to: Reach, folder: &str) -> Result<Changes> {
+    read(&match to { Reach::Server(a) => run(a, &listing(folder), &[]).await?, Reach::Desktop(c) => c.ask(Wish::Changes { folder: folder.into() }).await? })
+}
 
 fn read(told: &str) -> Result<Changes> {
     let (head, rest) = told.split_once('\n').unwrap_or((told, ""));
@@ -82,7 +89,9 @@ h=HEAD; g rev-parse -q --verify HEAD >/dev/null || h=$(g hash-object -t tree /de
 }
 
 /// How a file differs from the last commit, as git writes it, without the lines above the first change.
-pub async fn difference(access: Access, folder: &str, c: &Change) -> Result<String> { Ok(body(&run(access, &comparing(folder, c), &[]).await?)) }
+pub async fn difference(to: Reach, folder: &str, c: &Change) -> Result<String> {
+    Ok(body(&match to { Reach::Server(a) => run(a, &comparing(folder, c), &[]).await?, Reach::Desktop(d) => d.ask(Wish::Difference { folder: folder.into(), path: c.path.clone(), new: c.new }).await? }))
+}
 
 fn body(told: &str) -> String {
     if let Some(i) = if told.starts_with("@@") { Some(0) } else { told.find("\n@@").map(|i| i + 1) } { return told[i..].to_owned() }
@@ -98,6 +107,9 @@ pub fn start(program: &str, folder: &str, keep: Option<Keep>, name: &str) -> Str
     let program = format!("\"$(command -v {program})\"");
     format!("cd {folder} && {}", match keep { Some(Keep::Tmux) => format!("tmux new-session -s {name} {program}"), Some(Keep::Screen) => format!("screen -S {name} {program}"), None => program })
 }
+
+/// Opens a window with an agent on a desktop.
+pub async fn start_there(on: Caller, program: &str, folder: &str) -> Result<()> { on.ask(Wish::Start { program: program.into(), folder: folder.trim().into() }).await.map(|_| ()) }
 
 /// What keeps a program running without a connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
