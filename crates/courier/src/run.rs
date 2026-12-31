@@ -269,7 +269,7 @@ mod desktop {
                 for i in 0..DragQueryFileW(h, u32::MAX, None) {
                     let mut b = vec![0; DragQueryFileW(h, i, None) as usize + 1];
                     let n = DragQueryFileW(h, i, Some(&mut b)) as usize;
-                    out.push(PathBuf::from(std::os::windows::ffi::OsStringExt::from_wide(&b[..n]) as std::ffi::OsString));
+                    out.push(PathBuf::from(<std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&b[..n])));
                 }
             }
             let _ = CloseClipboard();
