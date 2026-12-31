@@ -8,8 +8,10 @@
 pub mod agents;
 pub mod desktop;
 pub mod direct;
+pub mod door;
 pub mod files;
 pub mod framebuffer;
+pub mod mcp;
 pub mod meter;
 mod net;
 pub(crate) mod parts;

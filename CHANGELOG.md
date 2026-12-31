@@ -9,9 +9,11 @@
 - **New** in the panel starts an agent in the folder you choose. If tmux or screen is on the server, it goes on when the connection ends, and is opened again from the list.
 - What an agent has changed: a button on each agent lists the files that differ from the last commit in its folder, with every changed line, and opens them in the editor. This needs git on the server.
 - The same panel for remote desktops with Windows: **Look for agents** starts a small program there, without an administrator, which ends with the connection. Nothing is started before you press that button. Agents that run inside WSL are not seen yet.
+- If you want it, the agents on an SSH server can use folders of your own computer: **Open folders…** at the end of the panel. They can read there, and if you allow it, ask to change a file. You see every change first, and allow or refuse it. It is off until you turn it on, for each connection anew, and ends when you press **Stop** or disconnect. Works with Claude Code and Codex on Linux servers.
 - A picture on the clipboard, such as a screenshot, can be pasted into an SSH terminal. After a question it goes to the server, and its path is typed for the agent to look at. Pictures are readable by you alone there and go away after a week, when the next one is sent.
 
 ### Fixed
+- Ctrl+Shift+L locks RustGate while a question is open, too.
 - Ctrl+Shift+C and Ctrl+Shift+V copy and paste in the terminal, as they do in others.
 - **While the main window was minimised, or fully covered on Linux, RustGate stood still.** It did not lock, neither with **Lock when the main window is minimised** nor after the time without input, and a copied password stayed in the clipboard until the window was back. It also did not connect again after a break, and closed without asking. All of this now goes on in the background.
 - The temporary key of a copy straight between two servers is deleted before the copy is reported as finished, not a moment later.

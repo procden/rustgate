@@ -237,7 +237,7 @@ pub(crate) fn lay(dir: &std::path::Path, program: &[u8], what: &str) -> std::io:
 /// What starts it, for the Run window.
 pub(crate) fn command(id: &str) -> String { format!(r"cmd /c \\tsclient\{}\{id}\go.cmd", crate::rdp::DESK_NAME) }
 
-fn short(program: &[u8]) -> String { use sha2::Digest as _; sha2::Sha256::digest(program).iter().take(6).map(|b| format!("{b:02x}")).collect() }
+pub(crate) fn short(program: &[u8]) -> String { use sha2::Digest as _; sha2::Sha256::digest(program).iter().take(6).map(|b| format!("{b:02x}")).collect() }
 
 struct Work { from: Side, to: Side, plan: Plan, show: Show, told: mpsc::UnboundedReceiver<Tell>, number: u32 }
 

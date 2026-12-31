@@ -92,7 +92,7 @@ impl ChangesView {
     }
 }
 
-fn lines(ui: &mut Ui, (added, removed): (u32, u32)) {
+pub fn lines(ui: &mut Ui, (added, removed): (u32, u32)) {
     if added > 0 { ui.label(RichText::new(format!("+{added}")).size(12.5).color(theme::ok(ui))); }
     if removed > 0 { ui.label(RichText::new(format!("−{removed}")).size(12.5).color(theme::danger(ui))); }
 }
@@ -107,7 +107,7 @@ fn file(ui: &mut Ui, f: &Change, selected: bool) -> egui::Response {
     theme::Row { icon: glyph, color: Some(color), text: &shown, detail: &detail, selected, ..Default::default() }.show(ui).on_hover_text(format!("{what}: {}", f.path))
 }
 
-fn text(ui: &mut Ui, t: &str, height: f32) {
+pub fn text(ui: &mut Ui, t: &str, height: f32) {
     let font = FontId::monospace(13.0);
     let row = ui.fonts_mut(|f| f.row_height(&font)) + 2.0;
     let all: Vec<&str> = t.lines().collect();

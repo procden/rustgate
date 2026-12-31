@@ -11,7 +11,7 @@ use russh::{
 use rustgate_core::{Connection, model::{Forward, ForwardKind}, trust::TrustStore};
 use tokio::{io::{AsyncReadExt as _, AsyncWriteExt as _}, net::{TcpListener, TcpStream}, runtime, sync::{mpsc, oneshot}, task::JoinSet};
 
-use crate::{Event, Events, Identity, Prompt, Task, files::{self, FilesSession}, net::Dialer, terminal::{self, Console, Input, Opened, Size}};
+use crate::{mcp::Gate, Event, Events, Identity, Prompt, Task, files::{self, FilesSession}, net::Dialer, terminal::{self, Console, Input, Opened, Size}};
 
 pub struct SshSession {
     requests: mpsc::UnboundedSender<Request>,
@@ -81,6 +81,9 @@ impl Site {
     /// Whether this is a computer. Routers and the like can react badly to programs being started.
     pub fn is_computer(&self) -> bool { self.seen.lock().expect("lock").computer }
 
+    /// Sets what the agents on the server reach, and returns what it was.
+    pub fn door(&self, d: Option<(String, Gate)>) -> Option<(String, Gate)> { std::mem::replace(&mut self.seen.lock().expect("lock").door, d) }
+
     /// Signs in once more without asking the user anything. `None` if that is not possible, as with one-time codes.
     pub async fn another(&self) -> Option<Arc<Handle>> {
         if self.single.load(Ordering::Relaxed) { return None }
@@ -102,7 +105,8 @@ pub(crate) struct Handler { trust: TrustStore, key: String, refused: Arc<Mutex<O
 /// What the server says about itself.
 #[derive(Default)]
 struct Seen { host_key: String, /// It runs OpenSSH. Known once something has been opened there.
-    computer: bool }
+    computer: bool, /// Where AI agents reach this computer, if the user has opened it to them.
+    door: Option<(String, Gate)> }
 
 impl client::Handler for Handler {
     type Error = russh::Error;
@@ -124,6 +128,15 @@ impl client::Handler for Handler {
 
     async fn channel_open_confirmation(&mut self, _: russh::ChannelId, _: u32, _: u32, session: &mut client::Session) -> Result<(), Self::Error> {
         if session.remote_sshid().windows(7).any(|w| w == b"OpenSSH") { self.seen.lock().expect("lock").computer = true }
+        Ok(())
+    }
+
+    async fn server_channel_open_forwarded_streamlocal(&mut self, channel: russh::Channel<client::Msg>, path: &str, reply: client::ChannelOpenHandle, _: &mut client::Session) -> Result<(), Self::Error> {
+        let door = self.seen.lock().expect("lock").door.clone();
+        if let Some((p, gate)) = door && p == path && !gate.is_closed() {
+            reply.accept().await;
+            tokio::spawn(gate.serve(channel.into_stream()));
+        }
         Ok(())
     }
 

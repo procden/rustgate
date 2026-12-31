@@ -7,7 +7,7 @@ mod common;
 use std::{path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::{Arc, Mutex, mpsc::Receiver}, time::{Duration, Instant}};
 
 use rustgate_core::{Connection, Protocol};
-use rustgate_proto::{Event, Events, direct::{Direct, End, Existing, Folder, Machine, Phase, Plan, Source, Step, Via, View}, ssh::SshSession};
+use rustgate_proto::{Event, Events, door::{Door, Stage}, mcp::{Gate, Rules}, direct::{Direct, End, Existing, Folder, Machine, Phase, Plan, Source, Step, Via, View}, ssh::SshSession};
 
 struct Kill(Child);
 impl Drop for Kill { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
@@ -163,4 +163,47 @@ fn other_ways() {
     let c = Direct::start(rt.handle(), p, || {});
     assert!(matches!(until(&c, "unfit", |v| v.step.over()).step, Step::Unfit(_)));
     assert_eq!([mailboxes(&a), mailboxes(&b)], [0, 0]);
+}
+
+/// An agent on the server reads a file of this computer, until the user ends that.
+#[test]
+fn agents_reach_this_computer_through_the_connection() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    let Some(h) = helper() else { return };
+    let (rt, d) = (common::runtime(), tempfile::tempdir().unwrap());
+    let a = server(d.path(), "a");
+    let mine = d.path().join("mine");
+    std::fs::create_dir(&mine).unwrap();
+    std::fs::write(mine.join("a.txt"), "from my computer").unwrap();
+    // Stands for the program that keeps the list of tools.
+    let claude = a.home.join(".local/bin/claude");
+    std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
+    std::fs::write(&claude, "#!/bin/sh\necho \"$*\" >> \"$HOME/told\"\n").unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (s, _rx) = open(&rt, &a.c);
+    let s = Arc::new(s);
+    let gate = Gate::new(Rules { folders: vec![mine.clone()], change: false }, vec![], || {});
+    let weak = Arc::downgrade(&s);
+    let door = Door::open(rt.handle(), move || weak.upgrade().map(|s| s.access()), move |m| (m != Machine::Windows).then(|| h.clone()), gate.clone(), || {});
+    common::wait("the door", || door.stage() != Stage::Opening);
+    assert_eq!(door.stage(), Stage::Open(vec!["Claude Code".into()]));
+    let place = a.home.join(".local/share/rustgate/mcp");
+    let told = || std::fs::read_to_string(a.home.join("told")).unwrap();
+    assert!(told().ends_with(&format!("mcp add --scope user rustgate -- {}/rustgate-mcp mcp\n", place.display())), "{}", told());
+    use std::os::unix::fs::PermissionsExt as _;
+    for f in [place.clone(), place.join("door.sock")] { assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o077, 0, "{}", f.display()) }
+    let agent = || Command::new(place.join("rustgate-mcp")).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut p = Kill(agent());
+    let (mut to, mut from) = (p.0.stdin.take().unwrap(), BufReader::new(p.0.stdout.take().unwrap()));
+    let mut ask = |t: String| { writeln!(to, "{t}").unwrap(); let mut l = String::new(); from.read_line(&mut l).unwrap(); l };
+    assert!(ask(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#.into()).contains("rustgate"));
+    let read = |f: &Path| format!(r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"read_file","arguments":{{"path":"{}"}}}}}}"#, f.display());
+    assert!(ask(read(&mine.join("a.txt"))).contains("from my computer"));
+    assert!(ask(read(Path::new("/etc/hostname"))).contains("outside the folders"));
+    assert_eq!(gate.deeds().1, 2);
+    drop(door);
+    // Nothing more is told, not even to the one who was in already.
+    assert!(!ask(read(&mine.join("a.txt"))).contains("from my computer"));
+    common::wait("cleared away", || !place.join("door.sock").exists() && told().ends_with("mcp remove --scope user rustgate\n"));
+    assert!(!agent().wait().unwrap().success());
 }

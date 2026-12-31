@@ -7,7 +7,7 @@ use rustgate_core::{Connection, Protocol, Secret, model::{AgentSettings, FileSet
 use rustgate_proto::{agents::{Agent, Agents}, Event, Events, Identity, Prompt, files::{FilesSession, Options, Unfinished}, rdp::{Left, RdpOperation, RdpSession, Scancode}, routeros::RouterSession, ssh::SshSession, telnet::TelnetSession, terminal::{Console, Shell, Size}, vnc::VncSession, work::{self, Reach}};
 use tokio::runtime::Handle;
 
-use crate::{agents::Start, changes::ChangesView, downloads::Card, explorer::Explorer, keys, router::RouterView, screen::{FULL_SCREEN, ScreenView}, sidebar::item, term::TermView, theme::{self, icon}, transfers::What};
+use crate::{agents::Start, changes::ChangesView, downloads::Card, explorer::Explorer, keys, reach::Reach as AgentReach, router::RouterView, screen::{FULL_SCREEN, ScreenView}, sidebar::item, term::TermView, theme::{self, icon}, transfers::What};
 
 mod bridge;
 mod menus;
@@ -43,6 +43,8 @@ struct Panel {
     asking: bool,
     start: Option<Start>,
     changes: Option<ChangesView>,
+    /// What the agents may do on this computer.
+    reach: AgentReach,
     /// What came of starting an agent on a desktop.
     started: Arc<Mutex<Option<String>>>,
     rt: Option<Handle>,
@@ -81,6 +83,8 @@ pub enum Request {
     Run { name: String, command: String },
     /// An agent waits for the user or has finished.
     News(Agent),
+    /// An agent asks to change something on this computer.
+    Asked,
     /// What to tell about agents from now on.
     Tell(AgentSettings),
     /// Asks which connection these files of this one go to.
@@ -104,8 +108,9 @@ pub struct Tab {
     since: Option<Instant>,
     untrusted: Option<Identity>,
     prompt: Option<(Prompt, Vec<String>)>,
-    session: Option<Session>,
+    /// Before the session, so that it can still tidy up on the server when the tab goes away.
     panel: Panel,
+    session: Option<Session>,
     events: Option<Receiver<Event>>,
     /// User name and password typed for this tab only. Never written to the vault.
     entered: Option<(String, Secret)>,
@@ -271,6 +276,8 @@ impl Tab {
                         if let Some(wait) = RETRY.get(self.tries as usize) { self.retry = Some(Instant::now() + Duration::from_secs(*wait)); self.tries += 1 }
                     }
                     self.state = State::Closed(why);
+                    // The way for agents ends with the connection.
+                    self.panel.reach.stop();
                     // Terminal output stays readable; other views are useless without a connection.
                     match &mut self.session {
                         Some(Session::Ssh(x)) if x.terminal.is_some() => {
@@ -288,6 +295,7 @@ impl Tab {
         self.watch_offer();
         if let Some(found) = self.choosing.as_ref().and_then(|d| d.done()) { self.choosing = None; self.offer_own(&found) }
         if let Some(Session::Ssh(x)) = &mut self.session && let Some(f) = &mut x.files { self.out.extend(f.said.drain(..).map(|(bad, t)| Request::Say(bad, t))) }
+        if self.panel.reach.poll(look.locked) { self.out.push(Request::Asked) }
         // On a desktop this does nothing before the user says so.
         if matches!(self.state, State::Connected) && (self.panel.on || look.agents.any() && self.c.protocol == Protocol::Ssh) { self.watch(ctx) }
         if let Some(a) = &self.panel.agents {
@@ -478,7 +486,15 @@ impl Tab {
         let mut wants = vec![];
         if p.on {
             let wide = ui.available_width();
-            wants.extend(egui::Panel::right(ui.scope_id().with("agents")).frame(egui::Frame::new().fill(ui.visuals().panel_fill)).default_size(330.0).size_range(240.0..=(wide - 200.0).clamp(250.0, 560.0)).show(ui, |ui| crate::agents::ui(ui, a, look.agents)).inner);
+            wants.extend(egui::Panel::right(ui.scope_id().with("agents")).frame(egui::Frame::new().fill(ui.visuals().panel_fill)).default_size(330.0).size_range(240.0..=(wide - 200.0).clamp(250.0, 560.0)).show(ui, |ui| {
+                // Only OpenSSH has a private way for this, and only there the helper runs.
+                if there.is_none() { egui::Panel::bottom(ui.scope_id().with("reach")).show(ui, |ui| p.reach.card(ui)); }
+                crate::agents::ui(ui, a, look.agents)
+            }).inner);
+        }
+        if let Some(s) = &server {
+            let (s, ctx2, window) = (Arc::downgrade(s), ctx.clone(), self.window.clone());
+            p.reach.ui(&ctx, self.c.display_name(), rt, move || s.upgrade().map(|s| s.access()), crate::vault_path().parent().map(PathBuf::from).into_iter().collect(), move || { ctx2.request_repaint_of(ViewportId::ROOT); ctx2.request_repaint_of(*window.lock().expect("lock")) });
         }
         if p.asking && let Some(yes) = crate::agents::ask(&ctx, self.c.display_name()) { p.asking = false; if yes { a.meter(true) } }
         if let Some(s) = &mut p.start {
@@ -514,7 +530,7 @@ impl Tab {
     /// The button for them in the bar.
     fn agents_button(&mut self, ui: &mut Ui, narrow: bool) {
         let able = match &self.session { Some(Session::Ssh(_)) => Ok(()), Some(Session::Rdp(..)) => self.direct(), _ => return };
-        let n = self.panel.agents.as_ref().map_or(0, crate::agents::waiting);
+        let n = self.panel.agents.as_ref().map_or(0, crate::agents::waiting) + usize::from(self.panel.reach.asks());
         let help = match able { Err(why) => why.into(), Ok(()) if n > 0 => format!("{} for you", theme::count(n, "agent waits", "agents wait")), Ok(()) => "Show or hide the AI agents here, such as Claude Code".into() };
         let r = ui.add_enabled_ui(able.is_ok(), |ui| theme::toggle(ui, self.panel.on && able.is_ok(), icon::ROBOT, if narrow { "" } else { "Agents" }, &help)).inner;
         if n > 0 { theme::badge(ui, r.rect, n) }
@@ -569,6 +585,7 @@ impl Tab {
         else { ui.label(match &self.state { State::Connecting(s) => s.as_str(), State::Connected => "Connected", State::Closed(_) if self.untrusted.is_some() => "Waiting for your approval", State::Closed(_) => "Disconnected" }); }
         if wide { ui.weak(self.c.address()); }
         if self.terminal().is_some_and(|(s, _)| s.terminal.lock().expect("lock").is_recording()) { theme::chip(ui, "Recording", theme::danger(ui)) }
+        if self.panel.reach.is_open() { theme::chip(ui, "Agents can use this computer", theme::warn(ui)) }
         if !self.encrypted() { theme::chip(ui, "Not encrypted", theme::warn(ui)) }
         if let Some(Session::Ssh(x)) = &self.session { tunnels(ui, x) }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

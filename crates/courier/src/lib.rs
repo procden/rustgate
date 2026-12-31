@@ -12,6 +12,8 @@ pub mod copy;
 pub mod keys;
 #[cfg(feature = "engine")]
 pub mod link;
+#[cfg(all(feature = "engine", unix))]
+pub mod mcp;
 #[cfg(feature = "engine")]
 pub mod run;
 #[cfg(feature = "engine")]

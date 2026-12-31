@@ -291,6 +291,21 @@ impl App {
         }
     }
 
+    /// Tells that an agent asks to change something on this computer, if the question is not on screen.
+    fn asked(&mut self, ctx: &egui::Context, id: u64) {
+        let look = self.look();
+        let Some(s) = self.slot(id) else { return };
+        let window = s.window.as_ref().map_or(ViewportId::ROOT, |w| w.id);
+        let server = s.tab().c.display_name().to_owned();
+        let front = ctx.input(|i| i.raw.viewports.values().any(|v| v.focused == Some(true)));
+        if !front {
+            if look.agents.waiting { self.notify(ctx, Notice { title: "An AI agent asks to change a file".into(), text: format!("From {server}"), key: format!("{id} asks"), tab: id }) }
+            ctx.send_viewport_cmd_to(window, ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        } else if window == ViewportId::ROOT && (self.settings.is_some() || self.active.is_none_or(|t| !self.group(t).contains(&id))) {
+            self.toasts.info(format!("An AI agent on {server} asks to change a file on this computer. The question is in its tab"));
+        }
+    }
+
     /// Goes to the agents of a session after a click on a message about them.
     fn lead_to(&mut self, ctx: &egui::Context, id: u64) {
         let window = self.slot(id).and_then(|s| { s.tab().show_agents(); s.window.as_ref().map(|w| w.id) });
@@ -315,6 +330,7 @@ impl App {
             Request::Duplicate => { self.duplicate(ctx, id, None); }
             Request::Run { name, command } => { self.duplicate(ctx, id, Some((name, command))); }
             Request::News(a) => self.news(ctx, id, &a),
+            Request::Asked => self.asked(ctx, id),
             Request::Tell(a) => if let Some(v) = &mut self.vault {
                 v.db.settings.agents = a;
                 if let Some(s) = &mut self.settings { s.set_agents(a) }
@@ -527,9 +543,10 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.memory(|m| m.top_modal_layer().is_some()) { return }
         let hit = |s| ctx.input_mut(|i| i.consume_shortcut(&s));
+        // Whatever is open.
         if hit(ctrl_shift(Key::L)) { return self.lock(ctx) }
+        if ctx.memory(|m| m.top_modal_layer().is_some()) { return }
         if hit(ctrl_shift(Key::N)) { self.act(ctx, Action::New(Protocol::Rdp, self.sidebar.folder.clone().unwrap_or_default())) }
         // Looks for the character, as its key is elsewhere on other keyboards. The key itself must not reach the search field.
         let slash = |i: &mut egui::InputState| {

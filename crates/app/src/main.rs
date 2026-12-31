@@ -24,6 +24,7 @@ mod library;
 mod palette;
 mod picture;
 mod place;
+mod reach;
 mod quick;
 mod router;
 mod screen;
