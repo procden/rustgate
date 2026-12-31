@@ -82,7 +82,8 @@ async fn part(j: &Job, dir: &Path, work: &Path, s: &Shared) -> Result<Part> {
         }
         Role::Receive { folder, existing } => {
             let folder = match folder {
-                Folder::Path(p) => PathBuf::from(p),
+                // As in a terminal, everything starts at the home folder.
+                Folder::Path(p) => match p.strip_prefix("~/").unwrap_or(if p == "~" { "" } else { p }) { p if Path::new(p).is_absolute() => p.into(), p => std::env::home_dir().context("this account has no home folder")?.join(p) },
                 Folder::Ask => { s.with(|s| s.phase = Phase::Asking); tokio::task::spawn_blocking(desktop::folder).await??.context("no folder was chosen")? }
             };
             s.with(|s| s.folder = folder.display().to_string());

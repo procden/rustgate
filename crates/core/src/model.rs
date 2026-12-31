@@ -477,10 +477,14 @@ pub struct FileSettings {
     /// Connections that download the parts of one large file.
     pub connections: u32,
     pub keep_times: bool,
+    /// Files between two servers go straight from one to the other if possible, and not through this computer.
+    pub direct: bool,
+    /// Public relays may help two servers that do not reach each other. They only see encrypted data.
+    pub relay: bool,
 }
 
 impl Default for FileSettings {
-    fn default() -> Self { Self { local_dir: String::new(), show_hidden: true, parallel: 2, connections: 4, keep_times: true } }
+    fn default() -> Self { Self { local_dir: String::new(), show_hidden: true, parallel: 2, connections: 4, keep_times: true, direct: true, relay: true } }
 }
 
 /// Text sent to a terminal with one click.

@@ -235,6 +235,20 @@ impl SettingsPage {
                 if let Some(p) = files::folder(ui) { f.local_dir = p.display().to_string() }
             });
         });
+        let f = &mut self.s.files;
+        theme::section(ui, "Files between two servers", "For Send to…, between SSH, SFTP and remote desktops.", |ui| {
+            ui.radio_value(&mut f.direct, true, "Straight from one server to the other");
+            ui.indent("direct", |ui| {
+                ui.weak("Usually faster, and goes on when RustGate is closed. A small helper from RustGate runs on both servers meanwhile. If they do not reach each other, the files go through this computer.");
+                ui.add_enabled_ui(f.direct, |ui| {
+                    ui.checkbox(&mut f.relay, "Let a public relay help if the servers do not find each other");
+                    ui.weak("The relays belong to the makers of iroh, the library used for this. They learn the addresses of the servers, but the files stay encrypted.");
+                });
+            });
+            ui.radio_value(&mut f.direct, false, "Always through this computer");
+            ui.indent("gateway", |ui| ui.weak("Nothing is started on the servers. RustGate must stay open until everything is copied. FTP always works this way."));
+            if !crate::helpers::any() { theme::notice(ui, theme::warn(ui), icon::INFO, "This build of RustGate comes without the helper, so everything goes through this computer."); }
+        });
     }
 
     fn security(&mut self, ui: &mut Ui, vault: &mut Vault) {

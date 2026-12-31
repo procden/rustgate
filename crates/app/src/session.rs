@@ -196,7 +196,7 @@ impl Tab {
                 let r = ctx.content_rect().size() * ctx.pixels_per_point();
                 let size = if !c.rdp.dynamic_resolution && c.rdp.width > 0 { (c.rdp.width, c.rdp.height) } else { ((r.x * 0.8).max(640.0) as u16, (r.y * 0.88).max(480.0) as u16) };
                 c.rdp.scale = scale(ctx, c.rdp.scale);
-                match RdpSession::open(rt, &c, trust, size, events) {
+                match RdpSession::open(rt, &c, trust, size, look.files.direct && crate::helpers::any(), events) {
                     Ok(s) => {
                         if let Some(d) = &s.downloads && !self.left_rdp.is_empty() { d.restore(std::mem::take(&mut self.left_rdp)) }
                         Session::Rdp(s, Box::new(ScreenView::new(size)), Card::default())

@@ -24,6 +24,7 @@ unicode-bidi = "0.3"
 fontique = { version = "0.13", features = ["fontconfig-dlopen"] }
 skrifa = "0.49"
 png = "0.18"
+flate2 = "1"
 tokio = { version = "1", features = ["rt-multi-thread"] }
 arboard = { version = "3", default-features = false }
 
@@ -40,4 +41,5 @@ rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 x11rb = { version = "0.13", features = ["xkb"] }
 
 [build-dependencies]
+flate2 = "1"
 embed-resource = "3"

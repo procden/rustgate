@@ -11,6 +11,7 @@ mod export;
 mod files;
 mod fonts;
 mod home;
+mod helpers;
 mod import;
 mod keys;
 mod launch;

@@ -1,15 +1,16 @@
 //! Files on their way from one open connection to another.
 //!
-//! Servers cannot reach each other, so everything passes through a private folder on this computer. That
-//! way both halves use the same engines as other copies, with their pausing and going on after a break.
+//! If possible, a helper on both servers copies straight from one to the other. Otherwise everything passes
+//! through a private folder on this computer. That way both halves use the same engines as other copies,
+//! with their pausing and going on after a break.
 
 use std::{fs::File, path::{Path, PathBuf}, sync::{Arc, Mutex, Weak, atomic::{AtomicBool, Ordering}}, time::Duration};
 
 use egui::{Align, Layout, RichText, TextEdit, Ui, ViewportId, vec2};
 use rustgate_core::{Protocol, model::new_id};
-use rustgate_proto::{files::{Job, JobState, Policy}, rdp::Offered};
+use rustgate_proto::{direct::{self, Direct, Existing, Folder, Phase, Plan, Source, Via, View}, files::{Job, JobState, Policy}, rdp::Offered};
 
-use crate::{explorer::{JobDo, conflict, job_buttons, job_state}, session::{End, Look, Tab}, theme::{self, icon}, toast::Toasts};
+use crate::{explorer::{JobDo, conflict, exists, job_buttons, job_state}, helpers, session::{End, Look, Tab}, theme::{self, icon}, toast::Toasts};
 
 /// Files to take from a session.
 #[derive(Clone)]
@@ -97,10 +98,12 @@ pub fn tidy(root: &Path) {
 #[derive(Clone)]
 pub struct Side { pub id: u64, pub name: String, pub tab: Weak<Mutex<Tab>> }
 
-pub struct Order { pub what: What, pub from: Side, pub to: Side, pub desktop: bool, pub folder: String, pub remove: bool, pub look: Look }
+pub struct Order { pub what: What, pub from: Side, pub to: Side, pub desktop: bool, pub folder: String, pub remove: bool, pub look: Look, pub rt: tokio::runtime::Handle }
 
 #[derive(Clone)]
 enum Step {
+    /// Straight from one server to the other, with how many bytes come in each second.
+    Direct(View, f64),
     /// Coming here from the first server; the job is missing until the copy has begun.
     Fetch(Option<Job>),
     Store(Option<Job>),
@@ -117,7 +120,7 @@ impl Step { fn over(&self) -> bool { matches!(self, Step::Done(_) | Step::Failed
 
 enum Act { Job(JobDo), Decide(Policy, bool), Paste, Again }
 
-struct Shared { step: Mutex<Step>, acts: Mutex<Vec<Act>>, stop: AtomicBool, /** Its thread has ended and its files are gone. */ ended: AtomicBool }
+struct Shared { step: Mutex<Step>, acts: Mutex<Vec<Act>>, stop: AtomicBool, /** The program ends, but a copy between two servers goes on. */ leave: AtomicBool, /** Why it does not go straight. */ note: Mutex<Option<String>>, /** Its thread has ended and its files are gone. */ ended: AtomicBool }
 
 struct Transfer { id: u64, label: String, from: Side, to: Side, desktop: bool, remove: bool, copied: bool, s: Arc<Shared>, told: bool, hidden: bool }
 
@@ -191,8 +194,69 @@ impl Worker {
         }
     }
 
+    /// Lets the servers copy among themselves. Returns what was done, or why that is not possible.
+    fn direct(&self) -> Result<Result<String, String>, End_> {
+        let o = &self.o;
+        let folder = if o.desktop { Folder::Ask } else {
+            let shown = self.at(&o.to, |t| match t.end_of_transfer() { Some(End::Files(Some(f))) => f, _ => String::new() })?.unwrap_or_default();
+            Folder::Path(if o.folder.is_empty() { shown } else { o.folder.clone() })
+        };
+        let source = match &o.what { What::Files(f) => Source::Paths(f.iter().map(|f| f.0.clone()).collect()), What::Copied => Source::Clipboard };
+        let end = |s: &Side, desktop: bool| {
+            let tab = s.tab.clone();
+            if desktop { direct::End::Desktop(Arc::new(move || tab.upgrade()?.lock().expect("lock").desk())) } else { direct::End::Server(Arc::new(move || tab.upgrade()?.lock().expect("lock").access())) }
+        };
+        let ctx = self.ctx.clone();
+        let d = Direct::start(&o.rt, Plan { from: end(&o.from, matches!(o.what, What::Copied)), to: end(&o.to, o.desktop), source, folder, relay: o.look.files.relay, helpers: Arc::new(helpers::get) }, move || ctx.request_repaint_of(ViewportId::ROOT));
+        let (mut asked, mut rate, mut last) = (false, 0.0, (std::time::Instant::now(), 0u64));
+        loop {
+            let v = d.view();
+            for a in std::mem::take(&mut *self.s.acts.lock().expect("lock")) {
+                if let Act::Decide(p, _) = a { asked = true; d.answer(match p { Policy::Skip => Existing::Skip, Policy::KeepBoth => Existing::KeepBoth, Policy::Replace | Policy::Resume => Existing::Replace }) }
+            }
+            let past = last.0.elapsed().as_secs_f64();
+            if past > 1.0 { let now = v.status.done.saturating_sub(last.1) as f64 / past; rate = if rate == 0.0 { now } else { rate * 0.6 + now * 0.4 }; last = (std::time::Instant::now(), v.status.done) }
+            let mut shown = v.clone();
+            // Already answered, though not yet heard there.
+            if asked && matches!(shown.status.phase, Phase::Conflict(_)) { shown.status.phase = Phase::Copying }
+            self.set(Step::Direct(shown, rate));
+            let there = if v.status.folder.is_empty() { o.to.name.clone() } else { format!("{} on {}", v.status.folder, o.to.name) };
+            match v.step {
+                direct::Step::Done => return self.arrived(&v, &there).map(Ok),
+                direct::Step::Failed(e) => return Err(End_::Failed(e)),
+                direct::Step::Stopped => return Err(End_::Cancelled),
+                direct::Step::Unfit(why) => return Ok(Err(why)),
+                direct::Step::Copy if self.s.leave.load(Ordering::Relaxed) => return Ok(Ok("The servers go on by themselves".into())),
+                direct::Step::Copy if v.unseen && [&o.from, &o.to].iter().any(|s| s.tab.upgrade().is_none()) => return Ok(Ok(format!("The servers go on by themselves, but how it ends is not shown here, because a connection was closed. The files go to {there}"))),
+                _ => {}
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            if self.s.stop.load(Ordering::Relaxed) || self.s.leave.load(Ordering::Relaxed) && v.step != direct::Step::Copy { d.stop() }
+        }
+    }
+
+    /// What there is to say, and to remove, after a direct copy.
+    fn arrived(&self, v: &View, there: &str) -> Result<String, End_> {
+        let (o, s) = (&self.o, &v.status);
+        if !o.desktop { self.at(&o.to, |t| t.show_changes(&self.ctx, &s.folder))?; }
+        let mut said = String::new();
+        if s.skipped > 0 { said += &format!(". {} skipped, because they were already there", theme::count(s.skipped, "file was", "files were")) }
+        if s.left_out > 0 { said += &format!(". {} left out, because they are links or cannot be read", theme::count(s.left_out, "entry was", "entries were")) }
+        let what = format!("straight to {there}{said}");
+        if !o.remove { return Ok(format!("Copied {what}")) }
+        let What::Files(items) = &o.what else { return Ok(format!("Copied {what}")) };
+        let keep = |why: &str| Ok(format!("Copied {what}. The originals were kept, because {why}"));
+        if s.skipped + s.left_out > 0 { return keep("not everything was copied") }
+        if s.met { return keep("files with these names were already there") }
+        match self.at(&o.from, |t| t.remove_copied(items.clone(), (s.files.1, s.total))) { Ok(Some(true)) => Ok(format!("Moved {what}")), _ => keep("the first connection is gone") }
+    }
+
     fn go(&self, again: bool) -> Result<String, End_> {
         let o = &self.o;
+        if o.look.files.direct {
+            let able = |s: &Side| self.at(s, |t| t.direct()).map(|d| d == Some(true));
+            if able(&o.from)? && able(&o.to)? { match self.direct()? { Ok(done) => return Ok(done), Err(why) => *self.s.note.lock().expect("lock") = Some(why) } }
+        }
         self.set(Step::Fetch(None));
         let got = self.half(&o.from, Step::Fetch, |t| t.fetch(&o.what, &self.stage.dir, again).map(|()| true))?;
         let got = sum(&got).ok_or(End_::Cancelled)?;
@@ -272,20 +336,20 @@ impl Worker {
 pub struct Send { pub from: Side, pub what: What, to: Option<u64>, folder: String, remove: bool, focus: bool }
 
 /// A session as a target.
-pub struct Target { pub side: Side, pub protocol: Protocol, pub end: End }
+pub struct Target { pub side: Side, pub protocol: Protocol, pub end: End, /** The helper for direct copies can run there. */ pub direct: bool }
 
 impl Send {
     pub fn new(from: Side, what: What) -> Self { Self { from, what, to: None, folder: String::new(), remove: false, focus: true } }
 
     /// Returns the order, or `None` in it if it was cancelled.
-    pub fn ui(&mut self, ctx: &egui::Context, targets: &[Target], look: &Look) -> Option<Option<Order>> {
+    pub fn ui(&mut self, ctx: &egui::Context, targets: &[Target], look: &Look, direct: bool, rt: &tokio::runtime::Handle) -> Option<Option<Order>> {
         let usable: Vec<&Target> = targets.iter().filter(|t| !matches!(t.end, End::Off(_))).collect();
         if !usable.iter().any(|t| Some(t.side.id) == self.to) { self.to = None; if let [only] = usable[..] { self.choose(only) } }
         let (mut go, mut no) = (false, false);
         let modal = theme::modal(ctx, "send files").show(ctx, |ui| {
             ui.set_width(440.0);
             ui.heading(match &self.what { What::Copied => "Send the copied files".into(), w => format!("Send {}", w.label()) });
-            ui.weak(format!("from {}, through this computer", self.from.name));
+            ui.weak(format!("from {}", self.from.name));
             ui.add_space(8.0);
             ui.label("To");
             if targets.is_empty() { theme::notice(ui, theme::warn(ui), icon::PLUGS, "Open the other connection first, then it appears here. Remote desktops, SSH, SFTP and FTP can take files.") }
@@ -305,8 +369,15 @@ impl Send {
                     go |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if matches!(self.what, What::Files(_)) { ui.checkbox(&mut self.remove, "Move: delete the originals once everything has arrived"); }
                 }
-                Some(End::Desktop) => { ui.add(egui::Label::new(RichText::new("When the files are ready, open the folder on that desktop and press Ctrl+V there.").weak()).wrap()); }
+                Some(End::Desktop) if !(look.files.direct && direct && target.is_some_and(|t| t.direct)) => { ui.add(egui::Label::new(RichText::new("When the files are ready, open the folder on that desktop and press Ctrl+V there.").weak()).wrap()); }
+                Some(End::Desktop) => { ui.add(egui::Label::new(RichText::new("A window on that desktop asks for the folder.").weak()).wrap()); }
                 _ => {}
+            }
+            if let Some(t) = target {
+                ui.add_space(6.0);
+                let straight = look.files.direct && direct && t.direct;
+                let (glyph, text) = if straight { (icon::ARROWS_LEFT_RIGHT, "Straight from server to server. If they do not reach each other, through this computer.") } else { (icon::DESKTOP, "Through this computer.") };
+                ui.horizontal(|ui| { ui.label(RichText::new(glyph).color(theme::ACCENT)); ui.add(egui::Label::new(RichText::new(text).weak()).wrap()).on_hover_text("Settings, Files: how files go between two servers"); });
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
@@ -315,7 +386,7 @@ impl Send {
             });
         });
         if go && let Some(t) = usable.iter().find(|t| Some(t.side.id) == self.to) {
-            return Some(Some(Order { what: self.what.clone(), from: self.from.clone(), to: t.side.clone(), desktop: matches!(t.end, End::Desktop), folder: self.folder.trim().into(), remove: self.moves(&usable), look: look.clone() }));
+            return Some(Some(Order { what: self.what.clone(), from: self.from.clone(), to: t.side.clone(), desktop: matches!(t.end, End::Desktop), folder: self.folder.trim().into(), remove: self.moves(&usable), look: look.clone(), rt: rt.clone() }));
         }
         (no || modal.should_close()).then_some(None)
     }
@@ -338,7 +409,7 @@ impl Transfers {
     pub fn start(&mut self, ctx: &egui::Context, o: Order) -> std::io::Result<()> {
         let stage = Stage::new(&root())?;
         self.last += 1;
-        let s = Arc::new(Shared { step: Mutex::new(Step::Fetch(None)), acts: Mutex::default(), stop: AtomicBool::new(false), ended: AtomicBool::new(false) });
+        let s = Arc::new(Shared { step: Mutex::new(Step::Fetch(None)), acts: Mutex::default(), stop: AtomicBool::new(false), leave: AtomicBool::new(false), note: Mutex::default(), ended: AtomicBool::new(false) });
         self.list.push(Transfer { id: self.last, label: o.what.label(), from: o.from.clone(), to: o.to.clone(), desktop: o.desktop, remove: o.remove, copied: matches!(o.what, What::Copied), s: s.clone(), told: false, hidden: false });
         self.open = true;
         let w = Worker { o, s, stage, ctx: ctx.clone() };
@@ -359,6 +430,7 @@ impl Transfers {
             let step = t.s.step.lock().expect("lock").clone();
             // Only the list from the server tells what was copied there.
             if t.copied && let Step::Fetch(Some(j)) = &step { t.label.clone_from(&j.name) }
+            if t.copied && let Step::Direct(v, _) = &step && !v.status.name.is_empty() { t.label.clone_from(&v.status.name) }
             if !step.over() { t.told = false; continue }
             if std::mem::replace(&mut t.told, true) { continue }
             match step { Step::Done(m) => toasts.info(format!("{}: {m}", t.label)), Step::Failed(e) => toasts.error(format!("{} was not copied: {e}", t.label)), _ => {} }
@@ -372,6 +444,15 @@ impl Transfers {
         self.asking = false;
         for t in self.list.iter().filter(|t| !t.hidden) {
             let step = t.s.step.lock().expect("lock").clone();
+            if let Step::Direct(v, _) = &step && let Phase::Conflict(path) = &v.status.phase && !v.step.over() && t.s.acts.lock().expect("lock").is_empty() {
+                self.asking = true;
+                match exists(ctx, path, &format!("on {}", t.to.name), None) {
+                    Some(Some(p)) => t.s.acts.lock().expect("lock").push(Act::Decide(p, true)),
+                    Some(None) => t.s.stop.store(true, Ordering::Relaxed),
+                    None => {}
+                }
+                return;
+            }
             let Step::Store(Some(j)) = &step else { continue };
             if !matches!(j.state, JobState::Conflict(_)) || !t.s.acts.lock().expect("lock").is_empty() { continue }
             self.asking = true;
@@ -412,9 +493,9 @@ impl Transfers {
         go
     }
 
-    /// Stops everything and removes what is on its way, before the program ends.
+    /// Stops everything that passes through here and removes it, before the program ends.
     pub fn end(&mut self) {
-        for t in &self.list { t.s.stop.store(true, Ordering::Relaxed) }
+        for t in &self.list { if matches!(*t.s.step.lock().expect("lock"), Step::Direct(..)) { &t.s.leave } else { &t.s.stop }.store(true, Ordering::Relaxed) }
         for _ in 0..30 { if self.list.iter().all(|t| t.s.ended.load(Ordering::Relaxed)) { break } std::thread::sleep(Duration::from_millis(50)) }
     }
 }
@@ -449,7 +530,33 @@ fn row(ui: &mut Ui, t: &Transfer) -> bool {
         ui.add(egui::Label::new(RichText::new(format!("{}  {}  {}", t.from.name, icon::ARROW_RIGHT, t.to.name)).weak()).truncate());
     });
     let line = |ui: &mut Ui, text: String| { ui.horizontal(|ui| { ui.add_space(25.0); ui.add(egui::Label::new(text).wrap()); }); };
+    let note = t.s.note.lock().expect("lock").clone();
+    if let Some(why) = note && !step.over() && !matches!(step, Step::Direct(..)) {
+        ui.horizontal(|ui| { ui.add_space(25.0); ui.add(egui::Label::new(RichText::new(format!("{}  Through this computer", icon::DESKTOP)).weak()).truncate()).on_hover_text(format!("Straight from server to server was not possible: {why}")); });
+    }
     match &step {
+        Step::Direct(v, rate) => {
+            let s = &v.status;
+            line(ui, match v.step {
+                direct::Step::Prepare if t.desktop || t.copied => "Preparing both servers. Please do not type on the remote desktop for a moment.".into(),
+                direct::Step::Prepare => "Preparing both servers".into(),
+                direct::Step::Choose => format!("Choose the folder in the window on {}.", t.to.name),
+                direct::Step::Connect => "Looking for the best way from server to server".into(),
+                _ if v.unseen => "The servers go on by themselves. Reconnect to see how far they are.".into(),
+                _ if s.phase == Phase::Connecting => "The way between the servers was interrupted. They try again.".into(),
+                _ => match s.via { Via::Relay => "From server to server, through an encrypted relay".into(), Via::Ssh => "Straight from server to server, over SSH".into(), _ => "Straight from server to server".into() },
+            });
+            if v.step == direct::Step::Choose { ui.horizontal(|ui| { ui.add_space(25.0); show = ui.add(theme::primary("Show that desktop")).clicked(); }); }
+            else if v.step == direct::Step::Copy {
+                let many = if s.files.1 > 1 { format!("{} of {} files  ·  ", s.files.0, s.files.1) } else { String::new() };
+                let speed = if *rate > 0.0 && !v.unseen { format!("  ·  {}/s", theme::bytes(*rate as u64)) } else { String::new() };
+                ui.horizontal(|ui| {
+                    ui.add_space(25.0);
+                    ui.add(egui::ProgressBar::new(if s.total == 0 { 0.0 } else { s.done as f32 / s.total as f32 }).desired_width(120.0).desired_height(6.0));
+                    ui.add(egui::Label::new(RichText::new(format!("{many}{} of {}{speed}", theme::bytes(s.done), theme::bytes(s.total))).weak()).truncate());
+                });
+            } else { ui.horizontal(|ui| { ui.add_space(25.0); ui.spinner(); }); }
+        }
         Step::Fetch(j) | Step::Store(j) => {
             let first = matches!(step, Step::Fetch(_));
             line(ui, format!("Step {} of 2: {} {}", if first { 1 } else { 2 }, if first { "reading from" } else { "writing to" }, if first { &t.from.name } else { &t.to.name }));

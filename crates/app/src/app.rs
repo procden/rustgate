@@ -261,7 +261,7 @@ impl App {
             }
             Request::Take { from, what, folder } => if let (Some(a), Some(b)) = (self.end(from), self.end(id)) {
                 let desktop = self.slots[i].tab().c.protocol == Protocol::Rdp;
-                self.transfer(ctx, Order { what, from: a, to: b, desktop, folder, remove: false, look: self.look() });
+                self.transfer(ctx, Order { what, from: a, to: b, desktop, folder, remove: false, look: self.look(), rt: self.rt.handle().clone() });
             },
             Request::Keep => { let c = self.slots[i].tab().c.clone(); self.keep_display(&c) }
             Request::Check => {
@@ -298,11 +298,12 @@ impl App {
     fn send_dialog(&mut self, ctx: &egui::Context) {
         let Some(from) = self.send.as_ref().map(|s| s.from.id) else { return };
         let targets: Vec<Target> = self.slots.iter().filter(|s| s.id != from).filter_map(|s| {
-            let (protocol, end) = { let t = s.tab(); (t.c.protocol, t.end_of_transfer()?) };
-            Some(Target { side: self.end(s.id)?, protocol, end })
+            let (protocol, end, direct) = { let t = s.tab(); (t.c.protocol, t.end_of_transfer()?, t.direct()) };
+            Some(Target { side: self.end(s.id)?, protocol, end, direct })
         }).collect();
-        let look = self.look();
-        let Some(answer) = self.send.as_mut().and_then(|s| s.ui(ctx, &targets, &look)) else { return };
+        let (look, straight) = (self.look(), self.slot(from).is_some_and(|s| s.tab().direct()));
+        let rt = self.rt.handle().clone();
+        let Some(answer) = self.send.as_mut().and_then(|s| s.ui(ctx, &targets, &look, straight, &rt)) else { return };
         self.send = None;
         if let Some(o) = answer { self.transfer(ctx, o) }
     }

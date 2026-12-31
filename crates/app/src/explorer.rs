@@ -539,6 +539,11 @@ impl Explorer {
 /// Asks what to do about an existing file. Returns the answer once given; `None` in it cancels the copy.
 pub fn conflict(ctx: &egui::Context, j: &Job, place: &str, all: &mut bool) -> Option<Option<Policy>> {
     let JobState::Conflict(path) = &j.state else { return None };
+    exists(ctx, path, place, Some(all))
+}
+
+/// The same for a copy between two servers, whose answer always counts for all files.
+pub fn exists(ctx: &egui::Context, path: &str, place: &str, all: Option<&mut bool>) -> Option<Option<Policy>> {
     let mut answer = None;
     let modal = theme::modal(ctx, "conflict").show(ctx, |ui| {
         ui.set_width(460.0);
@@ -546,14 +551,15 @@ pub fn conflict(ctx: &egui::Context, j: &Job, place: &str, all: &mut bool) -> Op
         ui.add(egui::Label::new(RichText::new(path).monospace()).wrap());
         ui.weak(place);
         ui.add_space(6.0);
-        ui.checkbox(all, "Do the same for all others");
+        let one = all.is_some();
+        match all { Some(all) => { ui.checkbox(all, "Do the same for all others"); } None => { ui.label("Other files that exist there are treated the same way."); } }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let replace = ui.add(theme::primary("Replace"));
             if ui.memory(|m| m.focused().is_none()) { replace.request_focus() }
             if replace.clicked() { answer = Some(Policy::Replace) }
             if ui.button("Skip").clicked() { answer = Some(Policy::Skip) }
-            if ui.button("Resume").on_hover_text("Adds what is missing at the end, if the existing file is the first part of this one").clicked() { answer = Some(Policy::Resume) }
+            if one && ui.button("Resume").on_hover_text("Adds what is missing at the end, if the existing file is the first part of this one").clicked() { answer = Some(Policy::Resume) }
             if ui.button("Keep both").clicked() { answer = Some(Policy::KeepBoth) }
         });
     });

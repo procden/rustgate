@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use egui::{Ui, ViewportId};
 use rustgate_core::Protocol;
-use rustgate_proto::{files::{Job, Policy, join}, rdp::Offered};
+use rustgate_proto::{direct::Machine, files::{Job, Policy, join}, rdp::{Desk, Offered}, ssh::Access};
 
 use super::{Look, Request, Session, State, Tab, combo};
 use crate::{explorer::{Dragged, JobDo, Wish}, theme::{self, icon}, transfers::What};
@@ -30,6 +30,20 @@ impl Tab {
             _ => None,
         }
     }
+
+    /// Whether the helper for direct copies can run at the other end.
+    pub fn direct(&self) -> bool {
+        match &self.session {
+            Some(Session::Ssh(_)) => crate::helpers::there(Machine::LinuxX64),
+            // It is started with the keyboard there.
+            Some(Session::Rdp(s, ..)) => s.desk.is_some() && !self.view_only() && crate::helpers::there(Machine::Windows),
+            _ => false,
+        }
+    }
+
+    pub fn access(&self) -> Option<Access> { if let (Some(Session::Ssh(x)), true) = (&self.session, self.is_connected()) { Some(x.s.access()) } else { None } }
+
+    pub fn desk(&self) -> Option<Desk> { if let (Some(Session::Rdp(s, ..)), true) = (&self.session, self.is_connected()) { s.desk.clone() } else { None } }
 
     pub fn is_connected(&self) -> bool { matches!(self.state, State::Connected) && self.session.is_some() }
 
