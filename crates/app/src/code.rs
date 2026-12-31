@@ -300,10 +300,8 @@ impl Code {
     /// Keys that work with whole lines.
     fn typing(&mut self, ui: &Ui, id: Id) {
         // In a Persian line the arrow to the left goes forward.
-        if let Some(c) = TextEditState::load(ui.ctx(), id).and_then(|s| s.cursor.char_range()) {
-            if bidi::is_from_right(self.line_at(c.primary.index.into())) {
-                ui.input_mut(|i| for e in &mut i.events { if let egui::Event::Key { key, .. } = e { match key { Key::ArrowLeft => *key = Key::ArrowRight, Key::ArrowRight => *key = Key::ArrowLeft, _ => {} } } });
-            }
+        if let Some(c) = TextEditState::load(ui.ctx(), id).and_then(|s| s.cursor.char_range()) && bidi::is_from_right(self.line_at(c.primary.index.into())) {
+            ui.input_mut(|i| for e in &mut i.events { if let egui::Event::Key { key, .. } = e { match key { Key::ArrowLeft => *key = Key::ArrowRight, Key::ArrowRight => *key = Key::ArrowLeft, _ => {} } } });
         }
         let Some(sel) = TextEditState::load(ui.ctx(), id).and_then(|s| s.cursor.char_range()).map(|r| { let r = r.as_sorted_char_range(); byte(&self.text, r.start.into())..byte(&self.text, r.end.into()) }) else { return };
         let lines = self.text[sel.clone()].contains('\n');

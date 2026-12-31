@@ -104,8 +104,7 @@ fn read(rows: &[Row], at: (usize, usize), p: Option<&Prompt>) -> Option<Typed> {
         if !row.wrapped && end + 2 >= row.cells.len() && let Some(gap) = (left..end.saturating_sub(4)).find(|i| (*i..i + 4).all(|i| row.blank(i))) { end = gap }
         if r == at.0 { end = end.max(at.1.min(row.cells.len())) }
         let mut stop = false;
-        for i in left..end {
-            let c = &row.cells[i];
+        for (i, c) in row.cells.iter().enumerate().take(end).skip(left) {
             let behind = (r, i) >= at;
             if behind && c.ghost && !c.text.trim().is_empty() { stop = true; break }
             if c.spacer { continue }
