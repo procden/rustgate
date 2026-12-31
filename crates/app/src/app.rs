@@ -301,7 +301,7 @@ impl App {
             let (protocol, end, direct) = { let t = s.tab(); (t.c.protocol, t.end_of_transfer()?, t.direct()) };
             Some(Target { side: self.end(s.id)?, protocol, end, direct })
         }).collect();
-        let (look, straight) = (self.look(), self.slot(from).is_some_and(|s| s.tab().direct()));
+        let (look, straight) = (self.look(), self.slot(from).map_or(Err("The first connection is gone."), |s| s.tab().direct()));
         let rt = self.rt.handle().clone();
         let Some(answer) = self.send.as_mut().and_then(|s| s.ui(ctx, &targets, &look, straight, &rt)) else { return };
         self.send = None;

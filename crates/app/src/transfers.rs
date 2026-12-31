@@ -254,7 +254,7 @@ impl Worker {
     fn go(&self, again: bool) -> Result<String, End_> {
         let o = &self.o;
         if o.look.files.direct {
-            let able = |s: &Side| self.at(s, |t| t.direct()).map(|d| d == Some(true));
+            let able = |s: &Side| self.at(s, |t| t.direct()).map(|d| matches!(d, Some(Ok(()))));
             if able(&o.from)? && able(&o.to)? { match self.direct()? { Ok(done) => return Ok(done), Err(why) => *self.s.note.lock().expect("lock") = Some(why) } }
         }
         self.set(Step::Fetch(None));
@@ -333,16 +333,18 @@ impl Worker {
 }
 
 /// Asks where files should go.
-pub struct Send { pub from: Side, pub what: What, to: Option<u64>, folder: String, remove: bool, focus: bool }
+pub struct Send { pub from: Side, pub what: What, to: Option<u64>, folder: String, remove: bool, focus: bool,
+    /// Straight from server to server, once chosen here. Until then the settings decide.
+    straight: Option<bool> }
 
 /// A session as a target.
-pub struct Target { pub side: Side, pub protocol: Protocol, pub end: End, /** The helper for direct copies can run there. */ pub direct: bool }
+pub struct Target { pub side: Side, pub protocol: Protocol, pub end: End, /** Whether the helper for direct copies can run there, or why not. */ pub direct: Result<(), &'static str> }
 
 impl Send {
-    pub fn new(from: Side, what: What) -> Self { Self { from, what, to: None, folder: String::new(), remove: false, focus: true } }
+    pub fn new(from: Side, what: What) -> Self { Self { from, what, to: None, folder: String::new(), remove: false, focus: true, straight: None } }
 
     /// Returns the order, or `None` in it if it was cancelled.
-    pub fn ui(&mut self, ctx: &egui::Context, targets: &[Target], look: &Look, direct: bool, rt: &tokio::runtime::Handle) -> Option<Option<Order>> {
+    pub fn ui(&mut self, ctx: &egui::Context, targets: &[Target], look: &Look, direct: Result<(), &'static str>, rt: &tokio::runtime::Handle) -> Option<Option<Order>> {
         let usable: Vec<&Target> = targets.iter().filter(|t| !matches!(t.end, End::Off(_))).collect();
         if !usable.iter().any(|t| Some(t.side.id) == self.to) { self.to = None; if let [only] = usable[..] { self.choose(only) } }
         let (mut go, mut no) = (false, false);
@@ -360,6 +362,7 @@ impl Send {
             });
             if let Some(t) = chosen { self.choose(t) }
             let target = usable.iter().find(|t| Some(t.side.id) == self.to);
+            let straight = target.is_some_and(|t| self.goes_straight(t, direct, look));
             ui.add_space(8.0);
             match target.map(|t| &t.end) {
                 Some(End::Files(_)) => {
@@ -369,15 +372,20 @@ impl Send {
                     go |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if matches!(self.what, What::Files(_)) { ui.checkbox(&mut self.remove, "Move: delete the originals once everything has arrived"); }
                 }
-                Some(End::Desktop) if !(look.files.direct && direct && target.is_some_and(|t| t.direct)) => { ui.add(egui::Label::new(RichText::new("When the files are ready, open the folder on that desktop and press Ctrl+V there.").weak()).wrap()); }
+                Some(End::Desktop) if !straight => { ui.add(egui::Label::new(RichText::new("When the files are ready, open the folder on that desktop and press Ctrl+V there.").weak()).wrap()); }
                 Some(End::Desktop) => { ui.add(egui::Label::new(RichText::new("A window on that desktop asks for the folder.").weak()).wrap()); }
                 _ => {}
             }
             if let Some(t) = target {
-                ui.add_space(6.0);
-                let straight = look.files.direct && direct && t.direct;
-                let (glyph, text) = if straight { (icon::ARROWS_LEFT_RIGHT, "Straight from server to server. If they do not reach each other, through this computer.") } else { (icon::DESKTOP, "Through this computer.") };
-                ui.horizontal(|ui| { ui.label(RichText::new(glyph).color(theme::ACCENT)); ui.add(egui::Label::new(RichText::new(text).weak()).wrap()).on_hover_text("Settings, Files: how files go between two servers"); });
+                ui.add_space(8.0);
+                ui.label("How");
+                let able = direct.and(t.direct);
+                let mut way = |ui: &mut Ui, value: bool, able: bool, glyph: &str, title: &str, help: &str| {
+                    if ui.add_enabled(able, egui::RadioButton::new(straight == value, format!("{glyph}  {title}"))).clicked() { self.straight = Some(value) }
+                    ui.indent(title, |ui| ui.add(egui::Label::new(RichText::new(help).weak()).wrap()));
+                };
+                way(ui, true, able.is_ok(), icon::ARROWS_LEFT_RIGHT, "Straight from server to server", able.err().unwrap_or("Usually faster, and goes on when RustGate is closed. If the servers do not reach each other, the files go through this computer."));
+                way(ui, false, true, icon::DESKTOP, "Through this computer", "Nothing is started on the servers. RustGate must stay open until everything is copied.");
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
@@ -386,7 +394,9 @@ impl Send {
             });
         });
         if go && let Some(t) = usable.iter().find(|t| Some(t.side.id) == self.to) {
-            return Some(Some(Order { what: self.what.clone(), from: self.from.clone(), to: t.side.clone(), desktop: matches!(t.end, End::Desktop), folder: self.folder.trim().into(), remove: self.moves(&usable), look: look.clone(), rt: rt.clone() }));
+            let mut look = look.clone();
+            look.files.direct = self.goes_straight(t, direct, &look);
+            return Some(Some(Order { what: self.what.clone(), from: self.from.clone(), to: t.side.clone(), desktop: matches!(t.end, End::Desktop), folder: self.folder.trim().into(), remove: self.moves(&usable), look, rt: rt.clone() }));
         }
         (no || modal.should_close()).then_some(None)
     }
@@ -395,6 +405,9 @@ impl Send {
         (self.to, self.focus) = (Some(t.side.id), true);
         self.folder = match &t.end { End::Files(Some(f)) => f.clone(), _ => String::new() };
     }
+
+    /// What was chosen here goes before the settings, and what is possible before both.
+    fn goes_straight(&self, to: &Target, from: Result<(), &'static str>, look: &Look) -> bool { from.and(to.direct).is_ok() && self.straight.unwrap_or(look.files.direct) }
 
     fn moves(&self, usable: &[&Target]) -> bool { self.remove && usable.iter().any(|t| Some(t.side.id) == self.to && matches!(t.end, End::Files(_))) }
 }
@@ -589,6 +602,22 @@ fn row(ui: &mut Ui, t: &Transfer) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_choice_goes_before_the_settings_but_not_before_what_is_possible() {
+        let side = || Side { id: 1, name: "a".into(), tab: Weak::new() };
+        let to = |direct| Target { side: side(), protocol: Protocol::Ssh, end: End::Files(None), direct };
+        let mut look = Look::default();
+        let mut s = Send::new(side(), What::Copied);
+        for set in [true, false] {
+            look.files.direct = set;
+            for chosen in [None, Some(true), Some(false)] {
+                s.straight = chosen;
+                assert_eq!(s.goes_straight(&to(Ok(())), Ok(()), &look), chosen.unwrap_or(set));
+                assert!(!s.goes_straight(&to(Err("no")), Ok(()), &look) && !s.goes_straight(&to(Ok(())), Err("no"), &look));
+            }
+        }
+    }
 
     #[test]
     fn stages_are_private_and_vanish_even_after_a_crash() {

@@ -31,13 +31,16 @@ impl Tab {
         }
     }
 
-    /// Whether the helper for direct copies can run at the other end.
-    pub fn direct(&self) -> bool {
+    /// Whether the helper for direct copies can run at the other end, or why not.
+    pub fn direct(&self) -> Result<(), &'static str> {
+        let packed = |m| if crate::helpers::there(m) { Ok(()) } else { Err("This build of RustGate comes without the helper for it.") };
         match &self.session {
-            Some(Session::Ssh(_)) => crate::helpers::there(Machine::LinuxX64),
+            Some(Session::Ssh(_)) => packed(Machine::LinuxX64),
             // It is started with the keyboard there.
-            Some(Session::Rdp(s, ..)) => s.desk.is_some() && !self.view_only() && crate::helpers::there(Machine::Windows),
-            _ => false,
+            Some(Session::Rdp(..)) if self.view_only() => Err("Not possible while a remote desktop is only watched."),
+            Some(Session::Rdp(s, ..)) => packed(Machine::Windows).and(s.desk.as_ref().map(|_| ()).ok_or("Not possible with this remote desktop.")),
+            Some(Session::Files(_)) => Err("Not possible with FTP."),
+            _ => Err("Not possible with this connection."),
         }
     }
 

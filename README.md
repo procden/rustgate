@@ -59,7 +59,7 @@ Between SSH, SFTP and remote desktops the files go **straight from one server to
 - On a remote desktop RustGate starts the helper through the Windows **Run** window, so the desktop must be unlocked, and you should not type there for a moment. A folder called RustGate is shared with that desktop during the copy. To choose where files go, a window opens there.
 - Every file is compared after the copy. After a break it goes on where it stopped.
 
-If that is not possible, or for FTP, everything passes **through your computer**, in a private folder that is emptied afterwards. It needs room for the files on your disk, and RustGate must stay open. A remote desktop then does not tell which folder is open there, so open the folder and press Ctrl+V, or **Paste now**. To always use this way, choose it in **Settings**, **Files**.
+If that is not possible, or for FTP, everything passes **through your computer**, in a private folder that is emptied afterwards. It needs room for the files on your disk, and RustGate must stay open. A remote desktop then does not tell which folder is open there, so open the folder and press Ctrl+V, or **Paste now**. **Send to…** lets you choose this way for each copy, and **Settings**, **Files** has the one it starts with.
 
 - **Move** deletes the originals only when everything has arrived, nothing was skipped, and nothing with the same name was there before. It is not offered for files copied on a remote desktop.
 

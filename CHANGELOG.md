@@ -3,7 +3,7 @@
 ## 0.7.0
 
 ### Added
-- Files between SSH, SFTP and remote desktops go straight from one server to the other. They no longer pass through this computer, and the copy goes on when RustGate is closed. If the servers do not reach each other, the files go through this computer as before. **Settings**, **Files** has the choice to always do so.
+- Files between SSH, SFTP and remote desktops go straight from one server to the other. They no longer pass through this computer, and the copy goes on when RustGate is closed. If the servers do not reach each other, the files go through this computer as before. **Send to…** offers both ways for each copy, and **Settings**, **Files** has the one it starts with.
 - Terminals have a scroll bar. It marks where a search found something; a click on a mark goes there. A button leads back to the newest line.
 
 ### Changed
