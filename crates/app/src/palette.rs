@@ -12,7 +12,7 @@ pub struct Palette { text: String, at: usize }
 pub enum Chosen { Tab(u64), Act(Action), Command(Command) }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Command { ToggleList, FullScreen, Detach, AttachAll, Reconnect, Disconnect, CloseTab, CloseAll, Home, Files, Find, Compose, EditFile, Duplicate, Columns, Rows, Grid, Alone }
+pub enum Command { ToggleList, ExpandAll, CollapseAll, FullScreen, Detach, AttachAll, Reconnect, Disconnect, CloseTab, CloseAll, Home, Files, Find, Compose, EditFile, Duplicate, Columns, Rows, Grid, Alone }
 
 struct Hit { score: u32, icon: &'static str, color: Option<egui::Color32>, text: String, detail: String, go: Chosen }
 
@@ -25,7 +25,7 @@ pub fn score(query: &str, text: &str, more: &str) -> Option<u32> {
     })
 }
 
-const COMMANDS: [(Command, &str, &str, &str, bool); 18] = [
+const COMMANDS: [(Command, &str, &str, &str, bool); 20] = [
     (Command::FullScreen, icon::CORNERS_OUT, "Full screen", "Ctrl+Alt+Enter", true),
     (Command::Detach, icon::ARROW_SQUARE_OUT, "Move this tab to its own window", "detach", true),
     (Command::Duplicate, icon::COPY_SIMPLE, "Duplicate this tab", "second session same server again", true),
@@ -43,6 +43,8 @@ const COMMANDS: [(Command, &str, &str, &str, bool); 18] = [
     (Command::CloseTab, icon::X, "Close tab", "Ctrl+Shift+W", true),
     (Command::CloseAll, icon::X_SQUARE, "Close all tabs", "", true),
     (Command::Home, icon::HOUSE, "Home", "", false),
+    (Command::ExpandAll, icon::ARROWS_OUT_LINE_VERTICAL, "Expand all folders", "open list tree", false),
+    (Command::CollapseAll, icon::ARROWS_IN_LINE_VERTICAL, "Collapse all folders", "close fold compact list tree", false),
     (Command::ToggleList, icon::SIDEBAR_SIMPLE, "Show or hide the list", "Ctrl+Shift+B", false),
 ];
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Connections and folders can be put into any order: drag them, and a line shows where they will be. A folder can also be dragged into another one. **Alt+Up** and **Alt+Down** do the same with the keyboard, and **Sort by name** in the menu of a folder goes back.
+- Two buttons above the list expand or collapse all folders.
+
+### Changed
+- Folders in the list are closed at first, and stay as you leave them until RustGate is closed. A green dot on a closed folder tells that a session in it is open.
+
 ## 0.7.0
 
 ### Added

@@ -254,7 +254,7 @@ pub fn merge(db: &mut Vec<Connection>, items: Vec<Connection>, o: &MergeOptions)
                 if c.name.is_empty() { c.name.clone_from(&old.name) }
                 if c.notes.is_empty() { c.notes.clone_from(&old.notes) }
                 if c.folder.is_empty() { c.folder.clone_from(&old.folder) }
-                (c.id, c.favorite, c.last_used) = (old.id.clone(), old.favorite || c.favorite, old.last_used);
+                (c.id, c.favorite, c.last_used, c.position) = (old.id.clone(), old.favorite || c.favorite, old.last_used, old.position);
                 *old = c;
                 out.updated += 1;
             }

@@ -220,7 +220,7 @@ fn folder_page(ui: &mut Ui, db: &Database, path: &str, open: &BTreeSet<&str>, ch
 fn table(ui: &mut Ui, db: &Database, items: &[&Connection], open: &BTreeSet<&str>, checks: &Checks, action: &mut Option<Action>) {
     if items.is_empty() { return }
     let mut sorted = items.to_vec();
-    sorted.sort_by_key(|c| c.display_name().to_lowercase());
+    sorted.sort_by_cached_key(|c| (c.folder.to_lowercase(), Database::order(c)));
     theme::card(ui, |ui| {
         let width = ui.available_width();
         for c in sorted.iter().take(300) {

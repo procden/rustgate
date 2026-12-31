@@ -193,6 +193,8 @@ impl App {
         self.transfers.tick(&mut self.toasts);
         if self.toasts.ui(&ctx) && let Some(b) = self.undo.take() {
             if let Some(v) = &mut self.vault { (v.db.connections, v.db.logins, v.db.folders, v.db.trash) = (b.connections, b.logins, b.folders, b.trash) }
+            // It may have another path again.
+            self.sidebar.folder = None;
             self.save();
             self.toasts.info("Undone");
         }
@@ -648,6 +650,27 @@ impl App {
             },
             Action::Remove(ids) => self.remove = Some((ids, None)),
             Action::Move(ids, to) => self.move_to(&ids, &to),
+            Action::Place(ids, next_to, after) => {
+                let to = self.find(&next_to).map(|c| c.folder).unwrap_or_default();
+                let n = self.vault.as_ref().map_or(0, |v| v.db.connections.iter().filter(|c| ids.contains(&c.id) && c.folder != to).count());
+                self.change((n > 0).then(|| moved(n, &to)), |db| db.place(&ids, &next_to, after));
+            }
+            Action::PlaceFolder(from, into, next_to) => {
+                let Some(v) = &self.vault else { return };
+                // Tried on a copy, so that nothing is changed if it is not possible.
+                let mut db = Database { connections: v.db.connections.clone(), folders: v.db.folders.clone(), ..Database::default() };
+                match db.place_folder(&from, &into, next_to.as_ref().map(|(f, after)| (f.as_str(), *after))) {
+                    Ok(to) => {
+                        let text = (to != from).then(|| format!("Folder moved to {}", if into.is_empty() { "the top level" } else { &into }));
+                        self.change(text, |v| (v.connections, v.folders) = (db.connections, db.folders));
+                        if to != from { self.sidebar.renamed(&from, &to) }
+                    }
+                    Err(e) => self.toasts.error(e),
+                }
+            }
+            Action::Shift(id, up) => self.change(None, |db| db.shift(&id, up)),
+            Action::ShiftFolder(f, up) => self.change(None, |db| db.shift_folder(&f, up)),
+            Action::SortByName(f) => self.change(Some("Sorted by name".into()), |db| db.sort_by_name(&f)),
             Action::AskMove(ids) => self.folder = Some((FolderTask::Move(ids), String::new())),
             Action::RenameFolder(f) => self.folder = Some((FolderTask::Rename(f.clone()), f)),
             Action::DeleteFolder(f) => {
@@ -676,12 +699,12 @@ impl App {
         let to = clean_folder(to);
         let n = v.db.connections.iter().filter(|c| ids.contains(&c.id) && c.folder != to).count();
         if n == 0 { return }
-        let text = format!("{} moved to {}", if n == 1 { "Connection".into() } else { format!("{n} connections") }, if to.is_empty() { "the top level" } else { &to });
-        self.change(Some(text), |db| {
+        self.change(Some(moved(n, &to)), |db| {
             // The folder they leave stays, even if it is empty now.
             for c in db.connections.iter_mut().filter(|c| ids.contains(&c.id)) {
+                if c.folder == to { continue }
                 if !c.folder.is_empty() { db.folders.entry(c.folder.clone()).or_default(); }
-                c.folder.clone_from(&to);
+                (c.folder, c.position) = (to.clone(), None);
             }
         });
     }
@@ -692,6 +715,7 @@ impl App {
         let tab = |s: &Self, f: &dyn Fn(&mut Tab)| if let Some(s) = s.shown() { f(&mut s.tab()) };
         match c {
             Command::ToggleList => self.hide_sidebar = !self.hide_sidebar,
+            Command::ExpandAll | Command::CollapseAll => if let Some(v) = &self.vault { self.hide_sidebar = false; self.sidebar.open_all(&v.db, c == Command::ExpandAll) },
             Command::Home => (self.active, self.settings) = (None, None),
             Command::FullScreen => if shown.is_some() { self.set_full(ctx, !self.full) },
             Command::Detach => if let Some(id) = shown { self.detach(ctx, id, None, false) },
@@ -945,7 +969,7 @@ impl App {
             Outcome::Open => return,
             Outcome::Template => {
                 let mut t = c.clone();
-                (t.id, t.name, t.host, t.notes, t.mac, t.last_used, t.favorite) = Default::default();
+                (t.id, t.name, t.host, t.notes, t.mac, t.last_used, t.favorite, t.position) = Default::default();
                 self.change(None, |db| { db.templates.insert(t.protocol, t); });
                 return self.toasts.info(format!("New {} connections now start with these settings", c.protocol.label()));
             }
@@ -953,14 +977,14 @@ impl App {
             Outcome::Save | Outcome::SaveAndConnect => {}
         }
         self.editor = None;
-        let id = c.id.clone();
+        let (id, folder) = (c.id.clone(), c.folder.clone());
         self.change(None, |db| match db.connections.iter_mut().find(|x| x.id == c.id) { Some(x) => *x = c, None => db.connections.push(c) });
         if matches!(out, Outcome::SaveAndConnect) {
             // With changed settings an open session has to start anew.
             let slot = self.slots.iter().find(|s| s.window.is_none() && s.tab().c.id == id).map(|s| s.id);
             match slot { Some(slot) => { (self.active, self.settings) = (Some(slot), None); self.connect(ctx, slot) } None => self.open(ctx, &id, None) }
         } else {
-            if is_new { (self.sidebar.selected, self.sidebar.folder) = ([id].into(), None); if self.shown().is_none() { self.settings = None } }
+            if is_new { self.sidebar.reveal(&folder); (self.sidebar.selected, self.sidebar.folder) = ([id].into(), None); if self.shown().is_none() { self.settings = None } }
             self.toasts.info("Saved");
         }
     }
@@ -1035,10 +1059,11 @@ impl App {
                     let path = clean_folder(&format!("{at}/{to}"));
                     self.change(None, |db| { db.folders.entry(path.clone()).or_default(); });
                     self.sidebar.selected.clear();
+                    if let Some(above) = rustgate_core::model::parent(&path) { self.sidebar.reveal(above) }
                     self.sidebar.folder = Some(path);
                 }
                 FolderTask::Move(ids) => self.move_to(&ids, &to),
-                FolderTask::Rename(from) if from != to => { self.change(Some("Folder renamed".into()), |db| db.rename_folder(&from, &to)); self.sidebar.folder = Some(to).filter(|t| !t.is_empty()) }
+                FolderTask::Rename(from) if from != to => { self.change(Some("Folder renamed".into()), |db| db.rename_folder(&from, &to)); self.sidebar.renamed(&from, &to); self.sidebar.folder = Some(to).filter(|t| !t.is_empty()) }
                 FolderTask::Rename(_) => {}
             }
         } else if no || modal.should_close() { self.folder = None }
@@ -1071,6 +1096,9 @@ impl App {
 fn visit(t: &Tab, seconds: u64, error: Option<String>) -> Visit {
     Visit { id: t.c.id.clone(), name: t.c.display_name().into(), address: t.c.address(), protocol: t.c.protocol, at: theme::now().saturating_sub(seconds), seconds, error }
 }
+
+/// Says that connections went to another folder.
+fn moved(n: usize, to: &str) -> String { format!("{} moved to {}", if n == 1 { "Connection".into() } else { format!("{n} connections") }, if to.is_empty() { "the top level" } else { to }) }
 
 /// One tab of the strip, and whether its close button was pressed.
 fn tab_button(ui: &mut Ui, t: &Tab, on: bool, seen: bool, away: bool) -> (egui::Response, bool) {

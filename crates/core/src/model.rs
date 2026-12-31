@@ -248,6 +248,9 @@ impl Login {
 pub struct Folder {
     /// Id of the saved login that connections below may use.
     pub login: Option<String>,
+    /// Its place among the folders beside it, once somebody has moved them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,6 +313,9 @@ pub struct Connection {
     pub color: u8,
     /// Network card address, to wake the computer up.
     pub mac: String,
+    /// Its place among the connections of the folder, once somebody has moved them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<u32>,
     /// The connection named by `via`, filled in just before connecting. Never saved.
     #[serde(skip)]
     pub route: Option<Box<Connection>>,
@@ -348,6 +354,7 @@ impl Connection {
             tags: String::new(),
             color: 0,
             mac: String::new(),
+            position: None,
             route: None,
         }
     }
@@ -548,6 +555,14 @@ pub fn parent(folder: &str) -> Option<&str> {
     if folder.is_empty() { None } else { Some(folder.rsplit_once('/').map_or("", |(p, _)| p)) }
 }
 
+/// Swaps an entry with the one above or below it.
+fn step(list: &mut [String], what: &str, up: bool) -> bool {
+    let Some(i) = list.iter().position(|x| x == what) else { return false };
+    let Some(j) = (if up { i.checked_sub(1) } else { Some(i + 1).filter(|j| *j < list.len()) }) else { return false };
+    list.swap(i, j);
+    true
+}
+
 impl Database {
     pub fn find(&self, id: &str) -> Option<&Connection> { self.connections.iter().find(|c| c.id == id) }
 
@@ -613,6 +628,93 @@ impl Database {
         }
         out.into_iter().collect()
     }
+
+    /// Sorts connections of one folder: in the order somebody gave them, and by name behind that.
+    pub fn order(c: &Connection) -> (u32, String) { (c.position.unwrap_or(u32::MAX), c.display_name().to_lowercase()) }
+
+    /// The same for a folder, by its path.
+    pub fn folder_order(&self, path: &str) -> (u32, String) { (self.folders.get(path).and_then(|f| f.position).unwrap_or(u32::MAX), path.to_lowercase()) }
+
+    /// The folders right below another one, in order.
+    pub fn folders_in(&self, folder: &str) -> Vec<String> {
+        let mut v: Vec<String> = self.all_folders().into_iter().filter(|f| parent(f) == Some(folder)).collect();
+        v.sort_by_cached_key(|f| self.folder_order(f));
+        v
+    }
+
+    fn number(&mut self, ids: &[String]) { for (i, id) in ids.iter().enumerate() { if let Some(c) = self.connections.iter_mut().find(|c| c.id == *id) { c.position = Some(i as u32) } } }
+
+    fn number_folders(&mut self, paths: Vec<String>) { for (i, p) in paths.into_iter().enumerate() { self.folders.entry(p).or_default().position = Some(i as u32) } }
+
+    fn ids_in(&self, folder: &str) -> Vec<String> {
+        let mut v: Vec<&Connection> = self.connections.iter().filter(|c| c.folder == folder).collect();
+        v.sort_by_cached_key(|c| Self::order(c));
+        v.into_iter().map(|c| c.id.clone()).collect()
+    }
+
+    /// Puts connections before or after another one, also into its folder.
+    pub fn place(&mut self, ids: &[String], next_to: &str, after: bool) {
+        let Some(folder) = self.find(next_to).map(|c| c.folder.clone()) else { return };
+        if ids.iter().any(|i| i == next_to) && ids.len() == 1 { return }
+        let mut moved: Vec<&Connection> = self.connections.iter().filter(|c| ids.contains(&c.id)).collect();
+        moved.sort_by_cached_key(|c| (c.folder.clone(), Self::order(c)));
+        let moved: Vec<String> = moved.into_iter().map(|c| c.id.clone()).collect();
+        let all = self.ids_in(&folder);
+        // Next to one of its own, the place is that of the closest one that stays.
+        let at = all.iter().position(|i| i == next_to).map_or(all.len(), |i| i + usize::from(after));
+        let mut list: Vec<String> = all[..at].iter().filter(|i| !moved.contains(i)).cloned().collect();
+        list.extend(moved.iter().cloned());
+        list.extend(all[at..].iter().filter(|i| !moved.contains(i)).cloned());
+        for c in self.connections.iter_mut().filter(|c| moved.contains(&c.id) && c.folder != folder) {
+            // The folder they leave stays, even if it is empty now.
+            if !c.folder.is_empty() { self.folders.entry(c.folder.clone()).or_default(); }
+            c.folder.clone_from(&folder);
+        }
+        self.number(&list);
+    }
+
+    /// Moves a folder into another one, and before or after one of those in it. Returns its new path.
+    pub fn place_folder(&mut self, from: &str, into: &str, next_to: Option<(&str, bool)>) -> Result<String, &'static str> {
+        if in_folder(into, from) && !from.is_empty() { return Err("A folder cannot be moved into itself") }
+        let name = from.rsplit('/').next().unwrap_or(from);
+        let to = clean_folder(&format!("{into}/{name}"));
+        if to != from {
+            if self.all_folders().contains(&to) { return Err("There is already a folder with this name") }
+            if let Some(p) = parent(from).filter(|p| !p.is_empty()) { self.folders.entry(p.to_owned()).or_default(); }
+            self.rename_folder(from, &to);
+            // It has no place here yet.
+            self.folders.entry(to.clone()).or_default().position = None;
+        }
+        if let Some((other, after)) = next_to && other != from {
+            let mut list: Vec<String> = self.folders_in(into).into_iter().filter(|f| *f != to).collect();
+            let at = list.iter().position(|f| f == other).map_or(list.len(), |i| i + usize::from(after));
+            list.insert(at, to.clone());
+            self.number_folders(list);
+        }
+        Ok(to)
+    }
+
+    /// Moves a connection one place up or down in its folder.
+    pub fn shift(&mut self, id: &str, up: bool) {
+        let Some(c) = self.find(id) else { return };
+        let mut list = self.ids_in(&c.folder);
+        if step(&mut list, id, up) { self.number(&list) }
+    }
+
+    /// Moves a folder one place up or down among those beside it.
+    pub fn shift_folder(&mut self, path: &str, up: bool) {
+        let mut list = self.folders_in(parent(path).unwrap_or_default());
+        if step(&mut list, path, up) { self.number_folders(list) }
+    }
+
+    /// Goes back to the order by name for what is right in a folder.
+    pub fn sort_by_name(&mut self, folder: &str) {
+        for c in self.connections.iter_mut().filter(|c| c.folder == folder) { c.position = None }
+        for (_, f) in self.folders.iter_mut().filter(|(k, _)| parent(k) == Some(folder)) { f.position = None }
+    }
+
+    /// Whether somebody arranged what is right in a folder.
+    pub fn is_arranged(&self, folder: &str) -> bool { self.connections.iter().any(|c| c.folder == folder && c.position.is_some()) || self.folders.iter().any(|(k, f)| parent(k) == Some(folder) && f.position.is_some()) }
 
     /// Renames or moves a folder with everything below it.
     pub fn rename_folder(&mut self, from: &str, to: &str) {
@@ -702,8 +804,8 @@ mod tests {
     fn logins_come_from_the_nearest_folder() {
         let mut db = Database::default();
         for (name, user) in [("top", "root"), ("inner", "deploy")] { db.logins.push(Login { name: name.into(), username: user.into(), password: Secret::new("pw"), ..Login::new() }) }
-        db.folders.insert("A".into(), Folder { login: Some(db.logins[0].id.clone()) });
-        db.folders.insert("A/B".into(), Folder { login: Some(db.logins[1].id.clone()) });
+        db.folders.insert("A".into(), Folder { login: Some(db.logins[0].id.clone()), ..Folder::default() });
+        db.folders.insert("A/B".into(), Folder { login: Some(db.logins[1].id.clone()), ..Folder::default() });
         let user = |f: &str| { let mut c = at(f); c.username = "own".into(); c.login = LoginFrom::Folder; db.with_login(&c).username };
         assert_eq!([user("A"), user("A/x/y"), user("A/B/C"), user("AB"), user("")], ["root", "root", "deploy", "", ""].map(String::from));
         let mut c = at("A");
@@ -750,6 +852,42 @@ mod tests {
         assert_eq!((db.connections.len(), db.trash[0].connection.id.as_str()), (1, id.as_str()));
         assert!(!db.purge(1000 + 30 * 86_400));
         assert!(db.purge(1001 + 30 * 86_400) && db.trash.is_empty());
+    }
+
+    #[test]
+    fn people_arrange_their_list() {
+        let mut db = Database::default();
+        for (name, folder) in [("b", "X"), ("a", "X"), ("c", "X"), ("d", ""), ("e", "Y/Z")] { db.connections.push(Connection { id: name.into(), name: name.into(), folder: folder.into(), ..Connection::default() }) }
+        let ids = |db: &Database, f: &str| db.ids_in(f).concat();
+        assert_eq!(ids(&db, "X"), "abc");
+        db.place(&["c".into()], "a", false);
+        assert_eq!(ids(&db, "X"), "cab");
+        // Several at once, from other folders, next to one that is moved too.
+        db.place(&["d".into(), "c".into(), "e".into()], "c", true);
+        assert_eq!((ids(&db, "X"), ids(&db, "")), ("dceab".into(), String::new()));
+        assert!(db.folders.contains_key("Y/Z"), "the empty folder stays");
+        db.shift("a", true);
+        db.shift("d", true);
+        assert_eq!(ids(&db, "X"), "dcaeb");
+        // A new one comes behind those with a place.
+        db.connections.push(Connection { id: "0".into(), name: "0".into(), folder: "X".into(), ..Connection::default() });
+        assert_eq!(ids(&db, "X"), "dcaeb0");
+        assert_eq!((db.is_arranged("X"), db.is_arranged("Y")), (true, false));
+        db.sort_by_name("X");
+        assert_eq!(ids(&db, "X"), "0abcde");
+
+        assert_eq!(db.folders_in(""), ["X", "Y"]);
+        assert_eq!(db.place_folder("Y", "", Some(("X", false))).as_deref(), Ok("Y"));
+        assert_eq!(db.folders_in(""), ["Y", "X"]);
+        assert_eq!(db.place_folder("X", "Y", Some(("Y/Z", false))).as_deref(), Ok("Y/X"));
+        assert_eq!((db.folders_in("Y"), ids(&db, "Y/X")), (vec!["Y/X".to_owned(), "Y/Z".into()], "0abcde".into()));
+        db.shift_folder("Y/X", false);
+        assert_eq!(db.folders_in("Y"), ["Y/Z", "Y/X"]);
+        assert!(db.place_folder("Y", "Y/Z", None).is_err());
+        db.folders.insert("Z".into(), Folder::default());
+        assert!(db.place_folder("Z", "Y", None).is_err(), "nothing is merged by accident");
+        assert_eq!(db.place_folder("Y/X", "", None).as_deref(), Ok("X"));
+        assert_eq!(serde_json::from_str::<Database>(&serde_json::to_string(&db).unwrap()).unwrap(), db);
     }
 
     #[test]

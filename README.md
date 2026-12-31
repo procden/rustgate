@@ -51,6 +51,7 @@ RustGate asks GitHub once a day whether there is a new version, and shows **Upda
 ## Using it
 
 - **Search everything:** press `/`, or Ctrl+Shift+K inside a session.
+- **Your order in the list:** drag a connection or a folder up or down; a line shows where it goes. Drop it on a folder to put it inside. Hold it over a closed folder for a moment, and the folder opens. The two buttons above the list expand and collapse all folders.
 - **Side by side:** drag a tab to an edge of the session, or use the split button at the top right.
 - **Own window:** drag a tab to the middle, or press Ctrl+Shift+D. The same key puts it back.
 - **Edit before sending:** press Ctrl+Shift+E while you type in a terminal, or choose **Edit** above it. What you have typed opens in a text field. Ctrl+Enter sends it, **Put back** leaves it in the terminal, and Esc cancels.
