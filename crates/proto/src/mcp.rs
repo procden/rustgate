@@ -628,7 +628,7 @@ mod tests {
         assert!(d.path().join("made.txt").exists());
         // What cannot be seen is not even asked about, and neither is another folder.
         assert!(c.call("run_command", run("echo \u{200B}a")).await.0.contains("cannot be seen"));
-        assert!(c.call("run_command", json!({"command": "echo", "reason": "", "folder": show(&d.path().canonicalize().unwrap().parent().unwrap())})).await.0.contains("outside"));
+        assert!(c.call("run_command", json!({"command": "echo", "reason": "", "folder": show(d.path().canonicalize().unwrap().parent().unwrap())})).await.0.contains("outside"));
         // The time runs out while the question is open.
         let g2 = g.clone();
         let a = answers(&g, true, move |_| g2.inner().rules.commands = Some(jiff_now() - 1));
