@@ -16,6 +16,7 @@ mod keys;
 mod launch;
 mod library;
 mod palette;
+mod place;
 mod quick;
 mod router;
 mod screen;
@@ -63,11 +64,11 @@ fn main() -> eframe::Result {
     // SAFETY: no other thread exists yet.
     unsafe { std::env::remove_var("SSLKEYLOGFILE") };
 
-    let window = egui::ViewportBuilder::default().with_title("RustGate").with_inner_size([1280.0, 800.0]).with_min_inner_size([760.0, 480.0]).with_icon(app_icon());
+    let window = egui::ViewportBuilder::default().with_title("RustGate").with_icon(app_icon());
     // Ties the window to its entry in the menu of the desktop.
     #[cfg(not(windows))]
     let window = window.with_app_id("rustgate");
-    let options = eframe::NativeOptions { viewport: window, ..Default::default() };
+    let options = place::options(window);
     eframe::run_native("RustGate", options, Box::new(|cc| {
         theme::apply(&cc.egui_ctx);
         theme::add_fonts(&cc.egui_ctx);
