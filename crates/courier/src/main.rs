@@ -11,6 +11,8 @@ fn main() -> std::process::ExitCode {
         [what, dir] => (what.to_string_lossy().into_owned(), PathBuf::from(dir)),
         _ => { eprintln!("RustGate starts this program by itself, to copy files between two servers."); return 2.into() }
     };
+    std::panic::set_hook(Box::new(|p| { eprintln!("{p}"); run::note(&format!("{p}")) }));
+    run::note(&format!("starts: {what}"));
     let work = |served| -> anyhow::Result<()> {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let end = rt.block_on(run::work_on(&dir, served));
@@ -30,5 +32,5 @@ fn main() -> std::process::ExitCode {
         "forget" => run::forget(&dir),
         _ => Err(anyhow::anyhow!("unknown command")),
     };
-    match end { Ok(()) => 0.into(), Err(e) => { eprintln!("{e:#}"); 1.into() } }
+    match end { Ok(()) => 0.into(), Err(e) => { eprintln!("{e:#}"); run::note(&format!("failed: {e:#}")); 1.into() } }
 }

@@ -28,4 +28,5 @@ $env:RUSTGATE_PICTURES = (Resolve-Path $Out).Path
 $code = $LASTEXITCODE
 Get-ChildItem -Recurse C:\rgtest | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 200
 Get-ChildItem -Recurse -Force C:\Users\rg*\AppData\Local\RustGate -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 200
+Get-ChildItem C:\Users\rg*\AppData\Local\RustGate\log.txt -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName; Get-Content $_ }
 exit $code

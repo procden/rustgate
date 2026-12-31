@@ -58,6 +58,16 @@ fn rest(d: &Desktop, seconds: u64) {
 
 fn run(rt: &tokio::runtime::Runtime, d: &Desktop, command: &str) { rt.block_on(d.s.desk.as_ref().unwrap().start(command)) }
 
+/// Shows what the helper has written so far.
+fn mailbox(d: &Path) {
+    for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+        let (p, m) = (e.path(), e.metadata().unwrap());
+        if m.is_dir() { mailbox(&p); continue }
+        println!("  {} {} {:?}", p.display(), m.len(), m.modified().unwrap().elapsed());
+        if p.file_name().is_some_and(|n| n == "status.json" || n == "link.json") { println!("    {}", std::fs::read_to_string(&p).unwrap_or_default()) }
+    }
+}
+
 fn end(d: &Arc<Mutex<Desktop>>) -> End { let d = d.clone(); End::Desktop(Arc::new(move || d.lock().unwrap().s.desk.clone())) }
 
 #[test]
@@ -99,7 +109,9 @@ fn from_desktop_to_desktop() {
             for _ in 0..2 { t.s.input([RdpOperation::KeyPressed(Scancode::from_u16(0x1C)), RdpOperation::KeyReleased(Scancode::from_u16(0x1C))]); rest(&t, 2); if d.view().step != Step::Choose { break } }
             picture(&t, "5-chosen");
         }
-        if start.elapsed() > Duration::from_secs(170) { for x in [&one, &two] { picture(&x.lock().unwrap(), "6-stuck") } panic!("{v:?}") }
+        if start.elapsed() > Duration::from_secs(120) {
+            for x in [&one, &two] { let x = x.lock().unwrap(); picture(&x, "6-stuck"); println!("{}:", x.user); mailbox(x.s.desk.as_ref().unwrap().dir()) }
+            panic!("{v:?}") }
     };
     for x in [&one, &two] { picture(&x.lock().unwrap(), "7-end") }
     println!("{v:?}");

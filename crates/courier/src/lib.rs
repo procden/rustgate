@@ -142,4 +142,8 @@ pub enum Via {
 /// Reads one file of a mailbox. `None` if it is not there or was only written in part.
 pub fn read<T: DeserializeOwned>(dir: &Path, name: &str) -> Option<T> { serde_json::from_slice(&std::fs::read(dir.join(name)).ok()?).ok() }
 
-pub fn write<T: Serialize>(dir: &Path, name: &str, value: &T) -> io::Result<()> { std::fs::write(dir.join(name), serde_json::to_vec(value)?) }
+pub fn write<T: Serialize>(dir: &Path, name: &str, value: &T) -> io::Result<()> {
+    let (to, data) = (dir.join(name), serde_json::to_vec(value)?);
+    // Not every folder shared through a remote desktop lets an existing file be emptied. A new one always works.
+    std::fs::write(&to, &data).or_else(|e| { std::fs::remove_file(&to).map_err(|_| e)?; std::fs::write(&to, &data) })
+}

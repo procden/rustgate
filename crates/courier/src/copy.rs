@@ -380,7 +380,13 @@ impl<A: Ask> Taker<A> {
 /// Date and permissions, where possible. The date comes first, as a file may become read-only.
 fn finish(to: &Path, e: &Entry) {
     if let Some(t) = e.modified.and_then(|t| UNIX_EPOCH.checked_add(Duration::from_secs(t.try_into().ok()?))) {
-        let f = if e.folder { File::open(to) } else { File::options().write(true).open(to) };
+        let mut o = File::options();
+        // Windows opens folders only when asked to (FILE_FLAG_BACKUP_SEMANTICS), and changes dates only with the right to write.
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::custom_flags(o.write(true), 0x0200_0000);
+        #[cfg(not(windows))]
+        if e.folder { o.read(true) } else { o.write(true) };
+        let f = o.open(to);
         if let Ok(f) = f { let _ = f.set_modified(t); }
     }
     #[cfg(unix)]

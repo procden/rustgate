@@ -5,7 +5,7 @@ use std::{path::{Path, PathBuf}, sync::Arc, time::{Duration, SystemTime, UNIX_EP
 use anyhow::{Context as _, Result, ensure};
 use tokio::sync::Notify;
 
-use crate::{Existing, Folder, Job, Link, Phase, Role, Source, Status, Try, VERSION, copy::{self, Ask, Final, Shared, Taker}, file, link::{self, Keep, Open}, read, write};
+use crate::{Existing, Folder, Job, Link, Phase, Role, Source, Try, VERSION, copy::{self, Ask, Final, Shared, Taker}, file, link::{self, Keep, Open}, read, write};
 
 /// Named by whoever works on a copy now. An older process that still hangs on a dead connection gives way.
 const TURN: &str = "turn";
@@ -29,6 +29,19 @@ fn work(_dir: &Path, _id: &str) -> Result<PathBuf> {
         let w = std::env::temp_dir().join("RustGate-copy").join(_id);
         std::fs::create_dir_all(&w)?;
         Ok(w)
+    }
+}
+
+/// Keeps notes on this server for when something goes wrong, as nobody sees what the helper says there.
+#[cfg_attr(not(windows), allow(unused_variables, reason = "RustGate sees everything there"))]
+pub fn note(text: &str) {
+    #[cfg(windows)]
+    {
+        use std::io::Write as _;
+        let Some(dir) = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("RustGate")) else { return };
+        let file = dir.join("log.txt");
+        let full = file.metadata().is_ok_and(|m| m.len() > 200_000);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).write(true).append(!full).truncate(full).open(file) { let _ = writeln!(f, "{} {} {text}", now(), std::process::id()); }
     }
 }
 
@@ -61,11 +74,18 @@ impl Part {
 /// Writes the status, and tells when the work must end.
 fn attend(dir: PathBuf, turn: String, until: i64, s: Shared, stop: Arc<Notify>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut last = Status::default();
+        // What the mailbox says, once it has been written.
+        let mut last = None;
         let mut n = 0u64;
+        let mut trouble = String::new();
         loop {
             let st = s.with(|s| { s.beat = n / 8; s.clone() });
-            if n == 0 || st != last { let _ = write(&dir, file::STATUS, &st); last = st }
+            if last.as_ref() != Some(&st) {
+                match write(&dir, file::STATUS, &st) {
+                    Ok(()) => { if !trouble.is_empty() { note("the status is written again"); trouble.clear() } last = Some(st) }
+                    Err(e) => { let e = format!("the status cannot be written: {e}"); if e != trouble { note(&e); trouble = e } }
+                }
+            }
             let other = std::fs::read_to_string(dir.join(TURN)).is_ok_and(|t| !t.is_empty() && t != turn);
             if dir.join(file::STOP).exists() || other || now() > until { stop.notify_one() }
             n += 1;
@@ -86,7 +106,7 @@ async fn part(j: &Job, dir: &Path, work: &Path, s: &Shared) -> Result<Part> {
             let folder = match folder {
                 // As in a terminal, everything starts at the home folder.
                 Folder::Path(p) => match p.strip_prefix("~/").unwrap_or(if p == "~" { "" } else { p }) { p if Path::new(p).is_absolute() => p.into(), p => std::env::home_dir().context("this account has no home folder")?.join(p) },
-                Folder::Ask => { s.with(|s| s.phase = Phase::Asking); tokio::task::spawn_blocking(desktop::folder).await??.context("no folder was chosen")? }
+                Folder::Ask => { s.with(|s| s.phase = Phase::Asking); note("asks for a folder"); let f = tokio::task::spawn_blocking(desktop::folder).await??; note(if f.is_some() { "a folder was chosen" } else { "no folder was chosen" }); f.context("no folder was chosen")? }
             };
             s.with(|s| s.folder = folder.display().to_string());
             Part::Take(Box::new(Taker { folder, existing: *existing, ask: Answers(dir.into(), s.clone()), log: work.join(LOG), shared: s.clone() }))
@@ -196,7 +216,12 @@ pub async fn work_on(dir: &Path, served: bool) -> Result<()> {
     if !mine { return Ok(()) }
     if end.is_none() { s.clean() }
     let st = s.with(|s| s.clone());
-    let _ = write(dir, file::STATUS, &st);
+    note(&format!("ends: {:?}, {} of {} files", st.phase, st.files.0, st.files.1));
+    // If the desktop is disconnected right now, the last word waits until it is back. RustGate clears the folder away when it needs no answer.
+    for _ in 0..300 {
+        if write(dir, file::STATUS, &st).is_ok() || !dir.exists() && dir.parent().is_some_and(Path::exists) { break }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
     if st.phase.over() {
         for f in [file::KEY, file::HOSTS, file::ALLOW, file::LINK] { let _ = std::fs::remove_file(dir.join(f)); let _ = std::fs::remove_file(work.join(f)); }
         #[cfg(unix)]

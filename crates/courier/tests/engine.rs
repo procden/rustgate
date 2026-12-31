@@ -23,8 +23,7 @@ async fn once(from: &[PathBuf], t: &mut Taker<Says>, limit: Option<u64>, token: 
     let ((ar, aw), (br, bw)) = (tokio::io::split(a), tokio::io::split(b));
     let ((mut a2r, mut a2w), (mut b2r, mut b2w)) = (tokio::io::split(a2), tokio::io::split(b2));
     let wire = tokio::spawn(async move {
-        let forth = async { let mut n = 0u64; let mut d = vec![0; 40_000]; loop {
-            let Ok(k @ 1..) = a2r.read(&mut d).await else { break };
+        let forth = async { let mut n = 0u64; let mut d = vec![0; 40_000]; while let Ok(k @ 1..) = a2r.read(&mut d).await {
             if limit.is_some_and(|l| n + k as u64 > l) || b2w.write_all(&d[..k]).await.is_err() { break }
             n += k as u64;
         } let _ = b2w.shutdown().await; n };
@@ -54,7 +53,12 @@ fn tree(d: &Path) -> Vec<PathBuf> {
         // Would never end if it were followed.
         std::os::unix::fs::symlink("..", f.join("loop")).unwrap();
     }
-    for p in [&one, &f.join("empty")] { std::fs::File::open(p).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000)).unwrap() }
+    let mut o = std::fs::File::options();
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(o.write(true), 0x0200_0000);
+    #[cfg(not(windows))]
+    o.read(true);
+    for p in [&one, &f.join("empty")] { o.open(p).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000)).unwrap() }
     vec![f, one]
 }
 
