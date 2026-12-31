@@ -3,20 +3,20 @@
 use std::path::Path;
 
 use egui::{RichText, TextEdit, Ui};
-use rustgate_core::{Connection, Secret, model::{Cursor, OpenIn, Settings, Snippet, Theme}, transfer::MergeOptions, vault::{MIN_PASSWORD_CHARS, Vault}};
+use rustgate_core::{Connection, Secret, model::{AgentSettings, Cursor, OpenIn, Settings, Snippet, Theme}, transfer::MergeOptions, vault::{MIN_PASSWORD_CHARS, Vault}};
 use tokio::runtime::Handle;
 
 use crate::{export::ExportPane, files, import::ImportPane, library::Library, palette::score, sidebar::Action, term::{SCHEMES, rgb, scheme}, theme::{self, icon}, toast::Toasts, tools::Tools};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Page { Logins, Tools, History, Trash, General, Connections, Terminal, Snippets, Files, Mikrotik, Security, Templates, Import, Export, Backups, Keyboard, About }
+pub enum Page { Logins, Tools, History, Trash, General, Connections, Terminal, Snippets, Files, Agents, Mikrotik, Security, Templates, Import, Export, Backups, Keyboard, About }
 
 /// A page, and the words it can be found by.
 pub struct Entry { pub page: Page, pub icon: &'static str, pub name: &'static str, pub group: &'static str, pub words: &'static str }
 
 const fn e(page: Page, icon: &'static str, name: &'static str, group: &'static str, words: &'static str) -> Entry { Entry { page, icon, name, group, words } }
 
-pub const PAGES: [Entry; 17] = [
+pub const PAGES: [Entry; 18] = [
     e(Page::Logins, icon::KEY, "Saved logins", "Vault", "password credentials user account shared"),
     e(Page::History, icon::CLOCK_COUNTER_CLOCKWISE, "History", "Vault", "visits log recent"),
     e(Page::Trash, icon::TRASH, "Recycle bin", "Vault", "deleted restore undo"),
@@ -26,6 +26,7 @@ pub const PAGES: [Entry; 17] = [
     e(Page::Terminal, icon::TERMINAL_WINDOW, "Terminal", "Settings", "font size family persian arabic rtl utf-8 colour color scheme cursor scrollback paste copy select ssh"),
     e(Page::Snippets, icon::LIGHTNING, "Snippets", "Settings", "commands macros send text"),
     e(Page::Files, icon::FOLDERS, "Files", "Settings", "sftp ftp transfer hidden folder download upload parallel connections speed resume"),
+    e(Page::Agents, icon::ROBOT, "AI agents", "Settings", "claude codex gemini notifications notify bell usage watch"),
     e(Page::Mikrotik, icon::HARD_DRIVES, "MikroTik", "Settings", "winbox router api"),
     e(Page::Security, icon::SHIELD_CHECK, "Security", "Settings", "lock master password clipboard trusted servers fingerprint minimise"),
     e(Page::Templates, icon::STAMP, "Templates", "Settings", "default new connection"),
@@ -36,7 +37,7 @@ pub const PAGES: [Entry; 17] = [
     e(Page::About, icon::INFO, "About and updates", "Help", "version update new upgrade location vault"),
 ];
 
-pub enum Out { Stay, Back, Merge(Vec<Connection>, MergeOptions), Act(Action), EditLogin(String), Restore(Vec<String>) }
+pub enum Out { Stay, Back, Merge(Vec<Connection>, MergeOptions), Act(Action), EditLogin(String), Restore(Vec<String>), /** Shows a message of the desktop, to see whether they work. */ Notify }
 
 pub struct SettingsPage {
     pub page: Page,
@@ -94,6 +95,7 @@ impl SettingsPage {
                     Page::Terminal => { self.terminal(ui); None }
                     Page::Snippets => { self.snippets(ui); None }
                     Page::Files => { self.files(ui); None }
+                    Page::Agents => self.agents(ui),
                     Page::Security => { self.security(ui, vault); None }
                     Page::Mikrotik => { self.mikrotik(ui); None }
                     Page::Tools => { tools.ui(ui, rt, &vault.db.connections); None }
@@ -133,6 +135,18 @@ impl SettingsPage {
             ui.end_row();
         }));
     }
+
+    fn agents(&mut self, ui: &mut Ui) -> Option<Out> {
+        theme::section(ui, "Notifications", if cfg!(windows) { "Shown by Windows while you work in another program, and inside RustGate otherwise." } else { "Shown by your desktop while you work in another program, and inside RustGate otherwise." }, |ui| {
+            crate::agents::tell(ui, &mut self.s.agents);
+            ui.add(egui::Label::new(RichText::new("With one of these on, RustGate looks for agents on every SSH server you connect to. Otherwise it looks only where you open the list of agents. The bell in that list has the same choices.").weak()).wrap());
+            ui.add_space(6.0);
+            ui.button(format!("{}  Show a test notification", icon::BELL)).clicked().then_some(Out::Notify)
+        })
+    }
+
+    /// Takes over what was changed elsewhere while the settings are open.
+    pub fn set_agents(&mut self, a: AgentSettings) { self.s.agents = a }
 
     fn connections(&mut self, ui: &mut Ui) {
         theme::section(ui, "Opening", "", |ui| {
@@ -253,7 +267,8 @@ impl SettingsPage {
         theme::section(ui, "Automatic lock", "Hides everything and forgets the encryption key after a time without input. Open sessions keep running.", |ui| ui.horizontal(|ui| {
             let mut on = self.s.auto_lock_minutes > 0;
             if ui.checkbox(&mut on, "Lock after").changed() { self.s.auto_lock_minutes = if on { 15 } else { 0 } }
-            if on { ui.add(egui::DragValue::new(&mut self.s.auto_lock_minutes).range(1..=720).suffix(" minutes")); }
+            let one = if self.s.auto_lock_minutes == 1 { " minute" } else { " minutes" };
+            if on { ui.add(egui::DragValue::new(&mut self.s.auto_lock_minutes).range(1..=720).suffix(one)); }
         }));
         theme::section(ui, "Locking and copying", "", |ui| {
             ui.checkbox(&mut self.s.lock_on_minimize, "Lock when the main window is minimised");

@@ -3,7 +3,13 @@
 ## Unreleased
 
 ### Added
-- **Agents** above a terminal lists the AI agents on that server: Claude Code, Codex, Gemini CLI, OpenCode, Aider, Goose, Cursor, Copilot, Amp and Qwen Code. For Claude Code it shows whether it works, is done or needs you, with the model, the length of the conversation and the cost. One click leads to an agent in tmux, screen, the background or the same tab. Only the account you signed in with is looked at, over the open connection, and nothing is installed or changed on the server.
+- **Agents** above a terminal lists the AI agents on that server: Claude Code, Codex, Gemini CLI, OpenCode, Aider, Goose, Cursor, Copilot, Amp and Qwen Code. Those that need you come first, then those that work and those that are ready, with the model, the length of the conversation and the cost. Claude Code and Codex tell what they do; the others only that they run. One click leads to an agent in tmux, screen, the background or the same tab. Only the account you signed in with is looked at, over the open connection.
+- The same panel shows how much of your plan each account has used, and when it starts again. Codex notes this down by itself. Claude Code tells it only to its status line, so **Show usage** adds a small script there if you agree. Your own status line stays, your sign-in is never read, and the script can be removed in the same place. The other agents do not tell this.
+- If you want it, notifications of Windows and of the Linux desktop when an agent needs you or has finished, while RustGate is not in front. A click leads to the agent. While RustGate is locked they do not say what the agent works on. They are off until you turn them on with the bell in the panel, or in **Settings > AI agents**, each kind on its own. Codex does not tell when it waits for an answer, so for Codex there is only the message that it has finished.
+
+### Fixed
+- **While the main window was minimised, or fully covered on Linux, RustGate stood still.** It did not lock, neither with **Lock when the main window is minimised** nor after the time without input, and a copied password stayed in the clipboard until the window was back. It also did not connect again after a break, and closed without asking. All of this now goes on in the background.
+- The temporary key of a copy straight between two servers is deleted before the copy is reported as finished, not a moment later.
 
 ## 0.7.1
 

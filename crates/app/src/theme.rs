@@ -185,6 +185,13 @@ pub fn toggle(ui: &mut Ui, on: bool, glyph: &str, label: &str, help: &str) -> Re
     r.on_hover_text(help)
 }
 
+/// A number at the corner of something, for what waits there.
+pub fn badge(ui: &Ui, at: egui::Rect, n: usize) {
+    let c = at.right_top() + vec2(-3.0, 3.0);
+    ui.painter().circle_filled(c, 8.0, warn(ui));
+    ui.painter().text(c, egui::Align2::CENTER_CENTER, if n > 9 { "9+".into() } else { n.to_string() }, FontId::proportional(10.5), ui.visuals().panel_fill);
+}
+
 /// A small tinted label, such as a tag or a state.
 pub fn chip(ui: &mut Ui, text: &str, color: Color32) {
     egui::Frame::new().fill(color.gamma_multiply(0.16)).corner_radius(9).inner_margin(egui::Margin::symmetric(8, 2)).show(ui, |ui| ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).extend()));

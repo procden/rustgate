@@ -2,10 +2,11 @@ use std::{collections::BTreeSet, path::PathBuf, sync::{Arc, Mutex, MutexGuard}, 
 
 use egui::{Key, KeyboardShortcut, Modifiers, RichText, TextEdit, Ui, ViewportCommand, ViewportId};
 use rustgate_core::{Connection, Protocol, Secret, model::{Database, Deleted, Folder, Login, LoginFrom, OpenIn, Theme, Visit, clean_folder, in_folder, new_id}, transfer, vault::{MIN_PASSWORD_CHARS, Vault}};
+use rustgate_proto::agents::Agent;
 use tokio::runtime::Runtime;
 
 use crate::{
-    clipboard::Clipboard, editor::{self, Bulk, Editor, Known, LoginEditor, Outcome}, home::Home, launch, palette::{Chosen, Command, Palette}, session::{Look, Place, Request, State, Tab}, settings::{Out, Page, SettingsPage},
+    clipboard::Clipboard, editor::{self, Bulk, Editor, Known, LoginEditor, Outcome}, home::Home, launch, notify::{Notice, Notifier}, palette::{Chosen, Command, Palette}, session::{Look, Place, Request, State, Tab}, settings::{Out, Page, SettingsPage},
     sidebar::{Action, Sidebar, item}, split::{self, MOST, Shape, Side, Split}, theme::{self, icon}, toast::Toasts, tools::{Checks, Tools}, transfers::{Order, Send, Side as End, Target, Transfers}, update::Updates, window::{Shared, Window},
 };
 
@@ -69,6 +70,9 @@ pub struct App {
     undo: Option<Before>,
     clipboard: Clipboard,
     updates: Updates,
+    notifier: Option<Notifier>,
+    /// How many frames there were when input was last looked for.
+    passes: u64,
 }
 
 const fn ctrl_shift(k: Key) -> KeyboardShortcut { KeyboardShortcut::new(Modifiers::CTRL.plus(Modifiers::SHIFT), k) }
@@ -81,7 +85,7 @@ impl App {
         Ok(Self {
             updates: Updates::new(&path), rt, path, vault: None, password: Secret::default(), repeat: Secret::default(), error: None, slots: vec![], active: None, splits: vec![], panes: vec![], fronted: None, full: false, shared: Arc::default(),
             sidebar: Sidebar::default(), hide_sidebar: false, home: Home::default(), settings: None, palette: None, tools: Tools::default(), checks: Checks::default(),
-            editor: None, bulk: None, login: None, remove: None, folder: None, ask: None, quit: false, visits: vec![], reopened: false, toasts: Toasts::default(), transfers: Transfers::default(), send: None, undo: None, clipboard: Clipboard::default(),
+            editor: None, bulk: None, login: None, remove: None, folder: None, ask: None, quit: false, visits: vec![], reopened: false, toasts: Toasts::default(), transfers: Transfers::default(), send: None, undo: None, clipboard: Clipboard::default(), notifier: None, passes: 0,
         })
     }
 
@@ -173,15 +177,22 @@ impl App {
         self.clipboard.clear();
     }
 
-    fn frame(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
-        self.clipboard.tick(&ctx);
-        self.follow_settings(&ctx);
-        self.sessions(&ctx);
+    /// What goes on whether or not there is anything to see, such as locking, messages, and forgetting copied passwords.
+    fn work(&mut self, ctx: &egui::Context) {
+        self.clipboard.tick(ctx);
+        self.follow_settings(ctx);
+        self.sessions(ctx);
+        self.transfers.tick(&mut self.toasts);
         if ctx.input(|i| i.viewport().close_requested()) && !self.quit && self.shared.lock().expect("lock").look.confirm && self.busy(&self.slots.iter().map(|s| s.id).collect::<Vec<_>>()) > 0 {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            // Nobody sees a question in a window that is minimised.
+            if ctx.input(|i| i.viewport().minimized == Some(true)) { Self::raise(ctx, ViewportId::ROOT) }
             self.ask = Some(Ask::Quit);
         }
+    }
+
+    fn frame(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
         if self.vault.is_none() {
             self.unlock_ui(ui);
         } else {
@@ -192,7 +203,6 @@ impl App {
             self.update_ui(&ctx);
         }
         self.ask_ui(&ctx);
-        self.transfers.tick(&mut self.toasts);
         if self.toasts.ui(&ctx) && let Some(b) = self.undo.take() {
             if let Some(v) = &mut self.vault { (v.db.connections, v.db.logins, v.db.folders, v.db.trash) = (b.connections, b.logins, b.folders, b.trash) }
             // It may have another path again.
@@ -207,13 +217,17 @@ impl App {
     fn follow_settings(&mut self, ctx: &egui::Context) {
         let typed = crate::winkeys::typed();
         let mut shared = self.shared.lock().expect("lock");
-        if typed || ctx.input(|i| !i.events.is_empty()) { shared.last_input = Instant::now() }
+        // Input that comes after too long a time must not keep the vault open.
         let idle = shared.last_input.elapsed();
+        // While the window is hidden, the input of its last frame stays there and must not count again.
+        let new = std::mem::replace(&mut self.passes, ctx.cumulative_pass_nr()) != ctx.cumulative_pass_nr();
+        if typed || new && ctx.input(|i| !i.events.is_empty()) { shared.last_input = Instant::now() }
         let mut look = shared.look.clone();
         look.locked = self.vault.is_none();
         let mut lock = false;
         if let Some(v) = &self.vault {
             let s = &v.db.settings;
+            look.agents = s.agents;
             (look.terminal, look.font, look.files, look.snippets, look.reconnect, look.confirm) = (s.terminal.clone(), s.terminal_font_size as f32, s.files.clone(), s.snippets.clone(), s.reconnect, s.confirm_close);
             ctx.set_theme(match s.theme { Theme::System => egui::ThemePreference::System, Theme::Dark => egui::ThemePreference::Dark, Theme::Light => egui::ThemePreference::Light });
             if !ctx.egui_is_using_pointer() { ctx.set_zoom_factor(s.zoom.clamp(50, 200) as f32 / 100.0) }
@@ -239,11 +253,49 @@ impl App {
         let mut asked: Vec<(u64, Request)> = vec![];
         for s in &self.slots {
             let mut t = s.tab();
-            // Windows do this themselves, whether or not the main window is awake.
-            if s.window.is_none() { t.poll(ctx, visible == Some(s.id), &look) }
+            // Windows do this themselves, whether or not the main window is awake. But while they are hidden they do nothing at all.
+            let hidden = s.window.as_ref().is_some_and(|w| ctx.input(|i| i.raw.viewports.get(&w.id).is_some_and(|v| v.visible() == Some(false))));
+            if hidden { ctx.request_repaint_after(Duration::from_secs(1)) }
+            if s.window.is_none() || hidden { t.poll(ctx, visible == Some(s.id), &look) }
             asked.extend(t.out.drain(..).map(|r| (s.id, r)));
         }
         for (id, r) in asked { self.answer(ctx, id, r) }
+        if let Some(e) = self.notifier.as_ref().and_then(Notifier::problem) { self.toasts.error(format!("The desktop did not show the notification: {e}")) }
+        if let Some(id) = self.notifier.as_ref().and_then(Notifier::clicked) { self.lead_to(ctx, id) }
+    }
+
+    fn notify(&mut self, ctx: &egui::Context, n: Notice) {
+        let (rt, ctx) = (self.rt.handle(), ctx.clone());
+        self.notifier.get_or_insert_with(|| Notifier::new(rt, move || ctx.request_repaint_of(ViewportId::ROOT))).show(n);
+    }
+
+    /// Tells that an agent waits for the user or has finished.
+    fn news(&mut self, ctx: &egui::Context, id: u64, a: &Agent) {
+        let look = self.look();
+        let waits = a.state == rustgate_proto::agents::State::Waiting;
+        if !(if waits { look.agents.waiting } else { look.agents.done }) { return }
+        let Some(s) = self.slot(id) else { return };
+        let window = s.window.as_ref().map_or(ViewportId::ROOT, |w| w.id);
+        let (server, terminal) = { let t = s.tab(); (t.c.display_name().to_owned(), t.shows_terminal()) };
+        let front = ctx.input(|i| i.raw.viewports.iter().find(|(_, v)| v.focused == Some(true)).map(|(id, _)| *id));
+        let does = if waits { "needs you" } else { "has finished" };
+        if front.is_none() {
+            // What agents work on is nobody's business while RustGate is locked.
+            let (title, text) = if look.locked { (format!("An AI agent {does}"), String::new()) } else { (format!("{} {does}", a.name), format!("{} on {server}", a.kind.name())) };
+            self.notify(ctx, Notice { title, text, key: format!("{id} {}", a.key()), tab: id });
+            ctx.send_viewport_cmd_to(window, ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        } else if !look.locked {
+            // Nobody has to be told what happens in front of them.
+            let seen = front == Some(window) && terminal && a.place == rustgate_proto::agents::Place::Here && (window != ViewportId::ROOT || self.settings.is_none() && self.active.is_some_and(|t| self.group(t).contains(&id)));
+            if !seen { self.toasts.info(format!("{} on {server} {does}", a.name)) }
+        }
+    }
+
+    /// Goes to the agents of a session after a click on a message about them.
+    fn lead_to(&mut self, ctx: &egui::Context, id: u64) {
+        let window = self.slot(id).and_then(|s| { s.tab().show_agents(); s.window.as_ref().map(|w| w.id) });
+        Self::raise(ctx, window.unwrap_or(ViewportId::ROOT));
+        if window.is_none() && self.slot(id).is_some() { (self.active, self.settings) = (Some(id), None) }
     }
 
     fn answer(&mut self, ctx: &egui::Context, id: u64, r: Request) {
@@ -262,9 +314,11 @@ impl App {
             Request::Alone => { let rest = self.group(id).into_iter().find(|t| *t != id); self.alone(id); if self.active == Some(id) { self.active = rest } }
             Request::Duplicate => { self.duplicate(ctx, id, None); }
             Request::Run { name, command } => { self.duplicate(ctx, id, Some((name, command))); }
-            Request::News(text) => {
-                self.toasts.info(text);
-                ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+            Request::News(a) => self.news(ctx, id, &a),
+            Request::Tell(a) => if let Some(v) = &mut self.vault {
+                v.db.settings.agents = a;
+                if let Some(s) = &mut self.settings { s.set_agents(a) }
+                self.save();
             }
             Request::Send(what) => {
                 if self.slots[i].window.is_some() { Self::raise(ctx, ViewportId::ROOT) }
@@ -530,6 +584,7 @@ impl App {
             Out::Back => self.settings = None,
             Out::Act(a) => self.act(&ctx, a),
             Out::EditLogin(id) => self.login = v.db.logins.iter().find(|l| l.id == id).map(|l| LoginEditor::new(l.clone(), false)),
+            Out::Notify => self.notify(&ctx, Notice { title: "Notifications work".into(), text: "This is how RustGate tells you about your AI agents".into(), key: "test".into(), tab: 0 }),
             Out::Restore(ids) => {
                 let n = ids.len();
                 self.change(None, |db| {
@@ -1180,6 +1235,9 @@ pub fn confirm(ctx: &egui::Context, title: &str, text: &str, yes: &str) -> Optio
 }
 
 impl eframe::App for App {
+    /// Also called while the window is minimised or covered, and always before `ui`.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) { self.work(ctx) }
+
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         crate::winkeys::begin(ViewportId::ROOT);
         self.frame(ui);

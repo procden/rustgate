@@ -1,13 +1,13 @@
 //! AI agents such as Claude Code that run on a server: which ones, what they do, and how to get to them.
 //!
-//! Everything is read over the connection that is open anyway. Nothing is installed or changed on the server.
+//! Everything is read over the connection that is open anyway. Nothing is changed on the server unless the user asks for it, see [`crate::meter`].
 
-use std::{collections::HashMap, sync::{Arc, Mutex}, time::Duration};
+use std::{collections::HashMap, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 use serde_json::Value;
-use tokio::{runtime, sync::Notify};
+use tokio::{runtime, sync::Notify, time::Instant};
 
-use crate::{Task, direct::{quoted, sh}, ssh::Access};
+use crate::{Task, direct::{quoted, sh}, meter::{self, Account, Told}, ssh::Access};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind { Claude, Codex, Gemini, OpenCode, Aider, Goose, Cursor, Copilot, Amp, Qwen }
@@ -59,12 +59,7 @@ pub struct Usage {
     pub context: u64,
     /// In dollars at the prices of the API, as the agent itself counts. Not what a subscription costs.
     pub cost: Option<f64>,
-    pub limits: Vec<Limit>,
 }
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Limit { pub minutes: u64, pub percent: f64, /// Seconds since 1970.
-    pub resets: Option<i64> }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Agent {
@@ -75,6 +70,8 @@ pub struct Agent {
     pub place: Place,
     /// Seconds since 1970.
     pub started: i64,
+    /// When it came into this state, if that was seen.
+    pub since: Option<i64>,
     pub pid: Option<u32>,
     /// The conversation, and the short name of a background session.
     pub session: Option<String>,
@@ -94,6 +91,7 @@ impl Agent {
             (Place::Background, Kind::Claude, _, Some(id)) => format!("claude attach {}", quoted(id)),
             // Two programs must not write into one conversation, so this goes on in a copy.
             (Place::Elsewhere, Kind::Claude, Some(s), _) => format!("cd {} && claude --resume {} --fork-session", quoted(&self.folder), quoted(s)),
+            (Place::Elsewhere, Kind::Codex, Some(s), _) => format!("cd {} && codex fork {}", quoted(&self.folder), quoted(s)),
             (Place::Nowhere, Kind::Claude, Some(s), _) => format!("cd {} && claude --resume {}", quoted(&self.folder), quoted(s)),
             _ => return None,
         })
@@ -111,7 +109,8 @@ fn age(t: &str) -> i64 {
 
 struct Process { parent: u32, age: i64, kind: Option<Kind> }
 
-fn parse(text: &str) -> Vec<Agent> {
+/// The agents, and those that are installed and can tell about their account.
+fn parse(text: &str) -> (Vec<Agent>, Vec<Kind>) {
     let mut part: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut at = "";
     for l in text.lines() { if let Some(p) = l.strip_prefix("RG:") { at = p } else { part.entry(at).or_default().push(l) } }
@@ -126,6 +125,7 @@ fn parse(text: &str) -> Vec<Agent> {
     let places: HashMap<u32, (Option<u32>, &str)> = lines("places").iter().filter_map(|l| { let mut w = l.splitn(3, ' '); Some((w.next()?.parse().ok()?, (w.next()?.parse().ok(), w.next().unwrap_or("")))) }).collect();
     let panes: HashMap<u32, (&str, &str)> = lines("tmux").iter().filter_map(|l| { let mut w = l.splitn(3, ' '); Some((w.next()?.parse().ok()?, (w.next()?, w.next()?))) }).collect();
     let screens: HashMap<u32, &str> = lines("screen").iter().filter(|l| l.starts_with(['\t', ' '])).filter_map(|l| { let n = l.trim_start().split('\t').next()?.trim(); Some((n.split('.').next()?.parse().ok()?, n)) }).collect();
+    let notes: Vec<(u32, &str, String)> = lines("codex").iter().filter_map(|l| { let mut w = l.splitn(3, ' '); let (p, e) = (w.next()?.parse().ok()?, w.next()?.trim_start_matches("\"type\":").trim_matches('"')); Some((p, e, conversation(w.next()?)?)) }).collect();
     let above = |pid: u32| { let mut p = pid; std::iter::from_fn(|| { p = processes.get(&p)?.parent; (p > 1).then_some(p) }).take(40).collect::<Vec<_>>() };
     let place = |pid: u32| {
         // It may be what the pane was opened for, without a shell around it.
@@ -160,7 +160,7 @@ fn parse(text: &str) -> Vec<Agent> {
             } },
             place: match pid { _ if background => Place::Background, Some(p) => place(p), None => Place::Nowhere },
             started: v["startedAt"].as_i64().unwrap_or(0) / 1000,
-            pid, session: text("sessionId"), id: text("id"), folder, usage: None,
+            pid, session: text("sessionId"), id: text("id"), folder, usage: None, since: None,
         });
     }
     let mut pids: Vec<_> = processes.iter().filter_map(|(pid, p)| Some((*pid, p, p.kind?))).collect();
@@ -169,88 +169,142 @@ fn parse(text: &str) -> Vec<Agent> {
         // Its helpers have the same name. The one on top is the agent.
         if kind == Kind::Claude && told.is_some() || above(pid).iter().any(|a| processes.get(a).is_some_and(|a| a.kind == Some(kind))) { continue }
         let folder = places.get(&pid).map(|x| clean(x.1)).unwrap_or_default();
-        out.push(Agent { kind, name: if folder.is_empty() { kind.name().into() } else { last(&folder) }, folder, state: State::Running, place: place(pid), started: now - p.age, pid: Some(pid), session: None, id: None, usage: None });
+        // The notes may be kept by a program below the one on top.
+        let note = notes.iter().find(|(p, ..)| *p == pid || above(*p).contains(&pid)).filter(|_| kind == Kind::Codex);
+        let state = match note.map(|n| n.1) { None => State::Running, Some("task_complete" | "turn_complete" | "turn_aborted" | "-") => State::Idle, Some(_) => State::Working };
+        out.push(Agent { kind, name: if folder.is_empty() { kind.name().into() } else { last(&folder) }, folder, state, place: place(pid), started: now - p.age, pid: Some(pid), session: note.map(|n| n.2.clone()), id: None, usage: None, since: None });
     }
     let rank = |s: State| match s { State::Waiting => 0, State::Working => 1, State::Running => 2, State::Idle => 3, State::Ended => 4 };
     out.sort_by_key(|a| (a.pid.is_none(), rank(a.state), -a.started));
-    out
+    let mut kinds: Vec<Kind> = lines("installed").iter().filter_map(|k| Kind::of(k)).collect();
+    for a in &out { if a.pid.is_some() && !kinds.contains(&a.kind) { kinds.push(a.kind) } }
+    // Always in the same order, whatever they do.
+    kinds.sort_by_key(|k| *k as u8);
+    (out, kinds)
 }
+
+/// The id at the end of the name of a file in which Codex keeps a conversation.
+fn conversation(file: &str) -> Option<String> { file.get(file.len().checked_sub(36)?..).filter(|s| s.chars().all(|c| c.is_ascii_hexdigit() || c == '-')).map(str::to_owned) }
 
 fn last(folder: &str) -> String { folder.trim_end_matches('/').rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("/").to_owned() }
 
-/// Usage by conversation; the one of Codex has no name.
-fn usage(text: &str) -> HashMap<String, Usage> {
-    let mut out = HashMap::new();
-    let mut lines = text.lines();
-    let mut next = lines.next();
-    while let Some(l) = next {
-        next = lines.next();
-        if let Some(id) = l.strip_prefix("RG:claude ") {
+/// Usage by conversation, and what is known of the accounts.
+fn usage(text: &str) -> (HashMap<String, Usage>, HashMap<Kind, Account>) {
+    let (mut out, mut accounts) = (HashMap::new(), HashMap::<Kind, Account>::new());
+    let mut lines = text.lines().peekable();
+    while let Some(head) = lines.next() {
+        let mut part = vec![];
+        while let Some(l) = lines.next_if(|l| !l.starts_with("RG:")) { part.push(l) }
+        if let Some(id) = head.strip_prefix("RG:claude ") {
             let mut u = Usage::default();
-            while let Some(l) = next.filter(|l| !l.starts_with("RG:")) {
+            for l in part {
                 if let Some(c) = l.strip_prefix("\"totalCostUSD\":") { u.cost = c.parse().ok() }
                 if let Some(m) = l.strip_prefix("\"model\":\"") { u.model = clean(m.trim_end_matches('"')) }
                 if l.starts_with("\"usage\"") { u.context = ["\"input_tokens\":", "\"cache_read_input_tokens\":", "\"cache_creation_input_tokens\":"].iter().map(|k| l.split(k).nth(1).map_or(0, |t| t.chars().take_while(char::is_ascii_digit).collect::<String>().parse::<u64>().unwrap_or(0))).sum() }
-                next = lines.next();
             }
             if u.context > 0 || u.cost.is_some() { out.insert(id.to_owned(), u); }
-        } else if l == "RG:codex" && let Some(v) = next.and_then(|l| serde_json::from_str::<Value>(l).ok()) {
-            let p = &v["payload"];
-            let limits = ["primary", "secondary"].iter().filter_map(|k| { let l = &p["rate_limits"][k]; Some(Limit { percent: l["used_percent"].as_f64()?, minutes: l["window_minutes"].as_u64().unwrap_or(0), resets: l["resets_at"].as_i64() }) }).collect();
-            out.insert(String::new(), Usage { context: p["info"]["last_token_usage"]["total_tokens"].as_u64().unwrap_or(0), limits, ..Usage::default() });
+        } else if head == "RG:meter" {
+            let (limits, at) = meter::claude(&part);
+            accounts.insert(Kind::Claude, Account { kind: Kind::Claude, plan: None, told: if limits.is_empty() { Told::Soon } else { Told::Known }, limits, at, meter: true });
+        } else if let Some(file) = head.strip_prefix("RG:codex ") && let Some(v) = part.first().and_then(|l| serde_json::from_str::<Value>(l).ok()) {
+            let context = v["payload"]["info"]["last_token_usage"]["total_tokens"].as_u64().unwrap_or(0);
+            if let Some(id) = conversation(file).filter(|_| context > 0) { out.insert(id, Usage { context, ..Usage::default() }); }
+            if let Some(a) = meter::codex(&v) && accounts.get(&Kind::Codex).is_none_or(|b| b.at < a.at) { accounts.insert(Kind::Codex, a); }
         }
     }
-    out
+    (out, accounts)
 }
+
+fn now() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) }
 
 #[derive(Clone, Debug, Default)]
 pub struct View {
     pub agents: Vec<Agent>,
+    pub accounts: Vec<Account>,
     /// Whether the server has answered yet, and what went wrong.
     pub known: bool,
     pub problem: Option<String>,
     /// Agents that began to wait for the user or finished since this was last emptied.
     pub news: Vec<Agent>,
+    /// Whether a change of the user is being made on the server, and why the last one failed.
+    pub changing: bool,
+    pub refused: Option<String>,
 }
 
+/// What the user wants, for the task that watches.
+#[derive(Default)]
+struct Wish { look: Notify, /// Somebody is looking at the list.
+    open: AtomicBool, meter: Mutex<Option<bool>> }
+
 /// Watches the agents of one server until it is dropped.
-pub struct Agents { view: Arc<Mutex<View>>, look: Arc<Notify>, _task: Task }
+pub struct Agents { view: Arc<Mutex<View>>, wish: Arc<Wish>, _task: Task }
 
 impl Agents {
+    /// Until the list is opened for the first time, this looks only at computers, and gives up at the first problem.
     pub fn start(rt: &runtime::Handle, access: impl Fn() -> Option<Access> + Send + 'static, wake: impl Fn() + Send + Sync + 'static) -> Self {
-        let (view, look) = (Arc::<Mutex<View>>::default(), Arc::new(Notify::new()));
-        let (v, l) = (view.clone(), look.clone());
+        let (view, wish) = (Arc::<Mutex<View>>::default(), Arc::<Wish>::default());
+        let (v, w) = (view.clone(), wish.clone());
         let task = rt.spawn(async move {
-            let mut used = HashMap::new();
-            for n in 0u64.. {
+            let (mut used, mut known, mut counted) = (HashMap::new(), HashMap::new(), None::<Instant>);
+            let mut since: HashMap<String, (State, Option<i64>)> = HashMap::new();
+            let opened = async || while !w.open.load(Ordering::Relaxed) { w.look.notified().await };
+            loop {
                 let Some(a) = access() else { return };
                 let Ok(site) = a.0.await else { return };
+                // It takes a moment until the server has said what it is.
+                for _ in 0..20 { if site.is_computer() || w.open.load(Ordering::Relaxed) { break } tokio::time::sleep(Duration::from_millis(500)).await }
+                if !site.is_computer() { opened().await }
+                let asked = w.meter.lock().expect("lock").take();
+                if let Some(on) = asked {
+                    let r = meter::set(&site, on).await;
+                    let mut v = v.lock().expect("lock");
+                    (v.changing, v.refused, counted) = (false, r.err().map(|e| format!("{e:#}")), None);
+                }
                 let found = match sh(&site, include_str!("agents.sh"), &[]).await { Ok(Some(t)) if t.contains("RG:end") => Ok(parse(&t)), Ok(None) => return, Ok(_) => Err("the server did not answer in full".to_owned()), Err(e) => Err(format!("{e:#}")) };
+                let mut wait = 60;
                 match found {
-                    Ok(mut a) => {
-                        if n % 6 == 0 && !a.is_empty() {
+                    Ok((mut a, kinds)) => {
+                        if !kinds.is_empty() && counted.is_none_or(|t| t.elapsed() > Duration::from_secs(25)) {
                             let names: Vec<_> = a.iter().filter(|a| a.kind == Kind::Claude).filter_map(|a| a.session.as_deref()).filter(|s| s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).map(quoted).take(30).collect();
-                            if let Ok(Some(t)) = sh(&site, &format!("set -- {}\n{}", names.join(" "), include_str!("usage.sh")), &[]).await { used = usage(&t) }
+                            if let Ok(Some(t)) = sh(&site, &format!("set -- {}\n{}", names.join(" "), include_str!("usage.sh")), &[]).await { (used, known) = usage(&t) }
+                            counted = Some(Instant::now());
                         }
-                        for a in &mut a { a.usage = match (&a.session, a.kind) { (Some(s), _) => used.get(s), (None, Kind::Codex) => used.get(""), _ => None }.cloned() }
                         let mut v = v.lock().expect("lock");
+                        for a in &mut a {
+                            a.usage = a.session.as_ref().and_then(|s| used.get(s)).cloned();
+                            a.since = match since.get(&a.key()) { Some((s, t)) if *s == a.state => *t, None if !v.known => None, _ => Some(now()) };
+                        }
+                        since = a.iter().map(|a| (a.key(), (a.state, a.since))).collect();
+                        if a.iter().any(|a| a.pid.is_some()) { wait = 10 }
+                        v.accounts = meter::accounts(&kinds, &known);
                         let old = std::mem::replace(&mut v.agents, a);
                         let news: Vec<_> = if v.known { news(&old, &v.agents) } else { vec![] };
                         v.news.extend(news);
                         (v.known, v.problem) = (true, None);
                     }
-                    Err(e) => v.lock().expect("lock").problem = Some(e),
+                    Err(e) => { let first = { let mut v = v.lock().expect("lock"); v.problem = Some(e); !v.known }; wake(); if first { opened().await } }
                 }
                 wake();
-                tokio::select! { () = tokio::time::sleep(Duration::from_secs(5)) => {} () = l.notified() => {} }
+                if w.open.load(Ordering::Relaxed) { wait = 5 }
+                tokio::select! { () = tokio::time::sleep(Duration::from_secs(wait)) => {} () = w.look.notified() => counted = None }
             }
         });
-        Self { view, look, _task: Task(task) }
+        Self { view, wish, _task: Task(task) }
+    }
+
+    /// Whether the list is on screen, where it is kept up to date more often.
+    pub fn open(&self, on: bool) { if self.wish.open.swap(on, Ordering::Relaxed) != on && on { self.refresh() } }
+
+    /// Lets Claude Code tell how much of its plan is used, or stops that.
+    pub fn meter(&self, on: bool) {
+        *self.wish.meter.lock().expect("lock") = Some(on);
+        { let mut v = self.view(); (v.changing, v.refused) = (true, None) }
+        self.refresh();
     }
 
     pub fn view(&self) -> std::sync::MutexGuard<'_, View> { self.view.lock().expect("lock") }
 
-    pub fn refresh(&self) { self.look.notify_one() }
+    pub fn refresh(&self) { self.wish.look.notify_one() }
 }
 
 fn news(old: &[Agent], new: &[Agent]) -> Vec<Agent> {
@@ -277,7 +331,7 @@ mod tests {
             {"pid":802,"cwd":"/it's","kind":"interactive","startedAt":999760000,"sessionId":"s-3","status":"idle"},
             {"id":"b4","cwd":"/srv","kind":"background","startedAt":999000000,"sessionId":"s-4","name":"Old","state":"blocked"},
             {"pid":9,"cwd":"/srv","kind":"interactive","startedAt":1,"sessionId":"s-5","name":"Gone","status":"idle"}]"#;
-        let a = parse(&format!("{LIST}{told}\nRG:end\n"));
+        let a = parse(&format!("{LIST}{told}\nRG:end\n")).0;
         let get = |s: &str| a.iter().find(|a| a.session.as_deref() == Some(s) || a.kind.name() == s).unwrap();
         assert_eq!(a.len(), 8, "{a:#?}");
         assert_eq!(get("Aider").open().unwrap(), "tmux attach -t '%5'");
@@ -297,23 +351,41 @@ mod tests {
     }
 
     #[test]
+    fn codex_tells_when_a_turn_ends() {
+        let id = "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0001";
+        for (event, state) in [("\"type\":\"task_started\"", State::Working), ("\"type\":\"task_complete\"", State::Idle), ("\"type\":\"turn_aborted\"", State::Idle), ("-", State::Idle)] {
+            // The program that writes is below the one that was started.
+            let (a, kinds) = parse(&format!("{}\nRG:installed\nclaude\nRG:codex\n703 {event} rollout-2026-12-31T10-00-00-{id}\nRG:end\n", LIST.replace("RG:claude\n", "")));
+            let c = a.iter().find(|a| a.kind == Kind::Codex).unwrap();
+            assert_eq!((c.pid, c.state, c.session.as_deref()), (Some(702), state, Some(id)));
+            assert_eq!(kinds, [Kind::Claude, Kind::Codex, Kind::Gemini, Kind::Aider]);
+        }
+    }
+
+    #[test]
     fn an_older_claude_is_found_by_its_program() {
         for told in ["", "error: unknown command 'agents'"] {
-            let a = parse(&format!("{LIST}{told}\nRG:end\n"));
+            let a = parse(&format!("{LIST}{told}\nRG:end\n")).0;
             let claude: Vec<_> = a.iter().filter(|a| a.kind == Kind::Claude).map(|a| a.pid.unwrap()).collect();
             assert_eq!({ let mut c = claude; c.sort_unstable(); c }, [502, 602, 802]);
         }
-        assert!(parse("").is_empty() && parse("RG:now\nx y\nRG:processes\n1 1 a b c\nRG:end").is_empty());
+        assert!(parse("").0.is_empty() && parse("RG:now\nx y\nRG:processes\n1 1 a b c\nRG:end").0.is_empty());
     }
 
     #[test]
     fn reads_usage_and_tells_news() {
-        let u = usage("RG:claude s-1\n\"totalCostUSD\":12.5\n\"model\":\"claude-opus-5-6\"\n\"usage\":{\"input_tokens\":2,\"cache_creation_input_tokens\":1000,\"cache_read_input_tokens\":200000,\"output\nRG:claude s-2\n\n\n\nRG:codex\n{\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"total_tokens\":5000}},\"rate_limits\":{\"primary\":{\"used_percent\":42.0,\"window_minutes\":300,\"resets_at\":1000},\"secondary\":null}}}\nRG:end\n");
-        assert_eq!(u["s-1"], Usage { model: "claude-opus-5-6".into(), context: 201_002, cost: Some(12.5), limits: vec![] });
-        assert_eq!((u.len(), u[""].context, &u[""].limits[..]), (2, 5000, &[Limit { minutes: 300, percent: 42.0, resets: Some(1000) }][..]));
+        let (u, accounts) = usage("RG:claude s-1\n\"totalCostUSD\":12.5\n\"model\":\"claude-opus-5-6\"\n\"usage\":{\"input_tokens\":2,\"cache_creation_input_tokens\":1000,\"cache_read_input_tokens\":200000,\"output\nRG:claude s-2\n\n\n\nRG:meter\n9 {\"five_hour\":{\"used_percentage\":3.5}}\nRG:codex rollout-2026-12-31T10-00-00-0199aaaa-bbbb-7ccc-8ddd-eeeeffff0001\n{\"timestamp\":\"2026-12-31T10:00:00.1Z\",\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"total_tokens\":5000}},\"rate_limits\":{\"primary\":{\"used_percent\":42.0,\"window_minutes\":300,\"resets_at\":1000},\"secondary\":null,\"plan_type\":\"plus\"}}}\nRG:codex rollout-2026-12-30T10-00-00-0199aaaa-bbbb-7ccc-8ddd-eeeeffff0002\n{\"timestamp\":\"2026-12-30T10:00:00Z\",\"payload\":{\"info\":null,\"rate_limits\":{\"primary\":{\"used_percent\":99}}}}\nRG:codex x\n\nRG:end\n");
+        assert_eq!(u["s-1"], Usage { model: "claude-opus-5-6".into(), context: 201_002, cost: Some(12.5) });
+        assert_eq!((u.len(), u["0199aaaa-bbbb-7ccc-8ddd-eeeeffff0001"].context), (2, 5000));
+        // The newest note counts, whichever conversation it is from.
+        let c = &accounts[&Kind::Codex];
+        assert_eq!((c.limits.len(), c.limits[0].percent, c.limits[0].minutes, c.limits[0].resets, c.plan.as_deref()), (1, 42.0, 300, Some(1000), Some("plus")));
+        assert_eq!((accounts[&Kind::Claude].told, accounts[&Kind::Claude].limits[0].percent), (Told::Known, 3.5));
+        let all = meter::accounts(&[Kind::Claude, Kind::Codex, Kind::Gemini], &HashMap::new());
+        assert_eq!(all.iter().map(|a| a.told).collect::<Vec<_>>(), [Told::Off, Told::Soon, Told::Never]);
 
-        let one = parse(&format!("{LIST}{}\nRG:end", r#"[{"pid":502,"sessionId":"s","status":"busy"}]"#));
-        let two = parse(&format!("{LIST}{}\nRG:end", r#"[{"pid":502,"sessionId":"s","status":"idle"}]"#));
+        let one = parse(&format!("{LIST}{}\nRG:end", r#"[{"pid":502,"sessionId":"s","status":"busy"}]"#)).0;
+        let two = parse(&format!("{LIST}{}\nRG:end", r#"[{"pid":502,"sessionId":"s","status":"idle"}]"#)).0;
         assert_eq!((news(&one, &two).len(), news(&two, &one).len(), news(&two, &two).len(), news(&[], &two).len()), (1, 0, 0, 0));
     }
 }

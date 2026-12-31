@@ -75,9 +75,12 @@ pub(crate) type Handle = client::Handle<Handler>;
 
 /// A signed-in connection, and what it takes to open more of them.
 pub(crate) struct Site { pub main: Arc<Handle>, pub c: Connection, /// As written in a list of known servers.
-    pub host_key: String, trust: TrustStore, single: AtomicBool }
+    pub host_key: String, seen: Arc<Mutex<Seen>>, trust: TrustStore, single: AtomicBool }
 
 impl Site {
+    /// Whether this is a computer. Routers and the like can react badly to programs being started.
+    pub fn is_computer(&self) -> bool { self.seen.lock().expect("lock").computer }
+
     /// Signs in once more without asking the user anything. `None` if that is not possible, as with one-time codes.
     pub async fn another(&self) -> Option<Arc<Handle>> {
         if self.single.load(Ordering::Relaxed) { return None }
@@ -94,7 +97,12 @@ impl Site {
 /// Where connections to the server's ports are passed on to.
 type Remote = Arc<Mutex<HashMap<u32, (usize, Forward)>>>;
 
-pub(crate) struct Handler { trust: TrustStore, key: String, refused: Arc<Mutex<Option<Identity>>>, seen: Arc<Mutex<String>>, remote: Remote, tunnels: Arc<Mutex<Vec<Tunnel>>> }
+pub(crate) struct Handler { trust: TrustStore, key: String, refused: Arc<Mutex<Option<Identity>>>, seen: Arc<Mutex<Seen>>, remote: Remote, tunnels: Arc<Mutex<Vec<Tunnel>>> }
+
+/// What the server says about itself.
+#[derive(Default)]
+struct Seen { host_key: String, /// It runs OpenSSH. Known once something has been opened there.
+    computer: bool }
 
 impl client::Handler for Handler {
     type Error = russh::Error;
@@ -107,11 +115,16 @@ impl client::Handler for Handler {
         let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
         let identity = Identity::check(&self.trust, self.key.clone(), fingerprint, format!("key type {}", key.algorithm()));
         let ok = identity.is_none();
-        *self.seen.lock().expect("lock") = key.to_openssh().map(|k| k.split(' ').take(2).collect::<Vec<_>>().join(" ")).unwrap_or_default();
+        self.seen.lock().expect("lock").host_key = key.to_openssh().map(|k| k.split(' ').take(2).collect::<Vec<_>>().join(" ")).unwrap_or_default();
         if !ok {
             *self.refused.lock().expect("lock") = identity;
         }
         Ok(ok)
+    }
+
+    async fn channel_open_confirmation(&mut self, _: russh::ChannelId, _: u32, _: u32, session: &mut client::Session) -> Result<(), Self::Error> {
+        if session.remote_sshid().windows(7).any(|w| w == b"OpenSSH") { self.seen.lock().expect("lock").computer = true }
+        Ok(())
     }
 
     async fn server_channel_open_forwarded_tcpip(
@@ -136,7 +149,7 @@ pub(crate) async fn sign_in(c: &Connection, trust: &TrustStore, events: &Events)
     sign_in_with(c, trust, events, Remote::default(), Arc::default(), Arc::default()).await
 }
 
-async fn sign_in_with(c: &Connection, trust: &TrustStore, events: &Events, remote: Remote, tunnels: Arc<Mutex<Vec<Tunnel>>>, seen: Arc<Mutex<String>>) -> anyhow::Result<Handle> {
+async fn sign_in_with(c: &Connection, trust: &TrustStore, events: &Events, remote: Remote, tunnels: Arc<Mutex<Vec<Tunnel>>>, seen: Arc<Mutex<Seen>>) -> anyhow::Result<Handle> {
     let stream = Dialer::new(c, trust, events).await?.connect(&c.host, c.port, events).await?;
     let mut config = client::Config::default();
     (config.keepalive_interval, config.nodelay) = (Some(Duration::from_secs(30)), true);
@@ -156,11 +169,11 @@ async fn sign_in_with(c: &Connection, trust: &TrustStore, events: &Events, remot
 
 async fn run(c: &Connection, trust: &TrustStore, mut rx: mpsc::UnboundedReceiver<Request>, tunnels: &Arc<Mutex<Vec<Tunnel>>>, events: &Events) -> anyhow::Result<()> {
     let remote = Remote::default();
-    let seen = Arc::<Mutex<String>>::default();
+    let seen = Arc::<Mutex<Seen>>::default();
     let session = Arc::new(sign_in_with(c, trust, events, remote.clone(), tunnels.clone(), seen.clone()).await?);
-    let host_key = seen.lock().expect("lock").clone();
+    let host_key = seen.lock().expect("lock").host_key.clone();
     events.send(Event::Connected);
-    let site = Arc::new(Site { main: session.clone(), c: c.clone(), host_key, trust: trust.clone(), single: AtomicBool::new(false) });
+    let site = Arc::new(Site { main: session.clone(), c: c.clone(), host_key, seen, trust: trust.clone(), single: AtomicBool::new(false) });
     let mut forwards = JoinSet::new();
     for (i, f) in c.ssh.forwards.iter().cloned().enumerate() {
         let (session, tunnels, remote, events) = (session.clone(), tunnels.clone(), remote.clone(), events.clone());

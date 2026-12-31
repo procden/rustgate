@@ -45,6 +45,9 @@ jobs:
             echo "== $file"
             sudo RUSTGATE_HELPER="$PWD/target/debug/rustgate-courier" "$file"
           done 2>&1 | tee -a report/Linux.log
+      - name: Notifications of Windows
+        if: always() && runner.os == 'Windows'
+        run: cargo test -p rustgate --locked windows_keeps -- --ignored 2>&1 | tee -a report/Windows.log
       # Before the desktops: signing in to them can leave this machine without a screen to take pictures of.
       - name: Start it on Windows
         if: always() && runner.os == 'Windows'

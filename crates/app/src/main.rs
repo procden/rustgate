@@ -18,6 +18,7 @@ mod helpers;
 mod import;
 mod keys;
 mod launch;
+mod notify;
 mod library;
 mod palette;
 mod place;

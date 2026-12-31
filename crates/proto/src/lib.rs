@@ -9,6 +9,7 @@ pub mod agents;
 pub mod direct;
 pub mod files;
 pub mod framebuffer;
+pub mod meter;
 mod net;
 pub(crate) mod parts;
 pub mod rdp;

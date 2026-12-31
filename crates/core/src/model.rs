@@ -473,6 +473,21 @@ impl Default for TerminalSettings {
     }
 }
 
+/// What to tell about AI agents on servers. Nothing, unless the user wants it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentSettings {
+    /// Tell when one needs an answer.
+    pub waiting: bool,
+    /// Tell when one has finished.
+    pub done: bool,
+}
+
+impl AgentSettings {
+    /// Whether agents have to be watched on every server, also before their list is opened.
+    pub fn any(self) -> bool { self.waiting || self.done }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FileSettings {
@@ -765,6 +780,7 @@ pub struct Settings {
     pub export_profiles: Vec<ExportProfile>,
     pub terminal: TerminalSettings,
     pub files: FileSettings,
+    pub agents: AgentSettings,
     pub snippets: Vec<Snippet>,
     pub open_in: OpenIn,
     /// Opening a connection that is already open goes to it instead of opening a second one.
@@ -788,7 +804,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             auto_lock_minutes: 15, lock_on_minimize: false, clipboard_seconds: 30, winbox_path: String::new(), terminal_font_size: 14, theme: Theme::default(), zoom: 100,
-            export_profiles: vec![], terminal: TerminalSettings::default(), files: FileSettings::default(), snippets: vec![], open_in: OpenIn::Tab, reuse_tabs: true,
+            export_profiles: vec![], terminal: TerminalSettings::default(), files: FileSettings::default(), agents: AgentSettings::default(), snippets: vec![], open_in: OpenIn::Tab, reuse_tabs: true,
             confirm_close: true, reopen: false, reconnect: true, keep_history: true, trash_days: 30, compact: false, backups: 7, check_updates: true,
         }
     }

@@ -51,6 +51,10 @@ Source: "..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{autoprograms}\RustGate"; Filename: "{app}\RustGate.exe"
 Name: "{autodesktop}\RustGate"; Filename: "{app}\RustGate.exe"; Tasks: desktopicon
 
+[Registry]
+; Made by the program with its first notification.
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\RustGate"; Flags: dontcreatekey uninsdeletekey
+
 [Run]
 Filename: "{app}\RustGate.exe"; Description: "Start RustGate"; Flags: nowait postinstall skipifsilent
 ; RustGate starts the setup with /UPDATE=1 to update itself, and is opened again.

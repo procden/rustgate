@@ -1,7 +1,8 @@
 //! The panel with the AI agents of a server.
 
 use egui::{Color32, RichText, Ui, vec2};
-use rustgate_proto::agents::{Agent, Agents, Limit, Place, State};
+use rustgate_core::model::AgentSettings;
+use rustgate_proto::{agents::{Agent, Agents, Kind, Place, State}, meter::{Account, Limit, Told}};
 
 use crate::theme::{self, icon};
 
@@ -10,6 +11,10 @@ pub enum Do {
     Look,
     /// In a new tab.
     Open { name: String, command: String },
+    /// Asks whether Claude Code may tell its limits.
+    Ask,
+    /// What to tell the user about from now on.
+    Tell(AgentSettings),
 }
 
 fn state(ui: &Ui, s: State) -> (Color32, &'static str) {
@@ -35,12 +40,12 @@ fn way(a: &Agent) -> (&'static str, &'static str) {
 
 fn place(a: &Agent) -> String {
     match &a.place {
-        Place::Here => "in this tab".into(),
-        Place::Tmux { session, .. } => format!("tmux: {session}"),
-        Place::Screen { session, .. } => format!("screen: {}", session.split_once('.').map_or(session.as_str(), |s| s.1)),
-        Place::Background => "in the background".into(),
-        Place::Elsewhere => "in another terminal".into(),
-        Place::Nowhere => "not running".into(),
+        Place::Here => "This tab".into(),
+        Place::Tmux { session, .. } => format!("tmux {session}"),
+        Place::Screen { session, .. } => format!("screen {}", session.split_once('.').map_or(session.as_str(), |s| s.1)),
+        Place::Background => "Background".into(),
+        Place::Elsewhere => "Another terminal".into(),
+        Place::Nowhere => String::new(),
     }
 }
 
@@ -55,81 +60,193 @@ fn end(folder: &str) -> String {
 /// 303417 as "303K".
 fn tokens(n: u64) -> String { match n { 0..1_000 => n.to_string(), 1_000..1_000_000 => format!("{}K", n / 1_000), _ => format!("{:.1}M", n as f64 / 1e6) } }
 
-fn span(minutes: u64) -> String { match minutes { 0 => "Limit".into(), m if m % 1440 == 0 => theme::count(m as usize / 1440, "day", "days"), m if m % 60 == 0 => theme::count(m as usize / 60, "hour", "hours"), m => theme::count(m as usize, "minute", "minutes") } }
-
-fn limit(ui: &mut Ui, l: &Limit) {
-    let part = (l.percent / 100.0).clamp(0.0, 1.0) as f32;
-    let color = if part > 0.9 { theme::danger(ui) } else if part > 0.7 { theme::warn(ui) } else { theme::ok(ui) };
-    ui.horizontal(|ui| {
-        ui.weak(span(l.minutes));
-        ui.add(egui::ProgressBar::new(part).desired_width((ui.available_width() - 60.0).max(40.0)).desired_height(6.0).fill(color));
-        ui.label(format!("{:.0}%", l.percent));
-    }).response.on_hover_text(l.resets.map_or("Used of what the plan allows".into(), |t| format!("Used of what the plan allows. Starts again {}", theme::date(t, "%A %H:%M"))));
+fn window(l: &Limit) -> String {
+    match l.minutes { 0 => "Spending".into(), 10_080 => "Week".into(), m if m % 1440 == 0 => theme::count(m as usize / 1440, "day", "days"), m if m % 60 == 0 => theme::count(m as usize / 60, "hour", "hours"), m => theme::count(m as usize, "minute", "minutes") }
 }
 
-pub fn ui(ui: &mut Ui, agents: &Agents) -> Option<Do> {
+/// A length of time in its largest unit.
+fn about(seconds: i64) -> String {
+    match seconds.max(0) { s @ 0..60 => format!("{s} s"), s @ 60..3600 => format!("{} min", s / 60), s @ 3600..86_400 => format!("{} h", s / 3600), s => theme::count(s as usize / 86_400, "day", "days") }
+}
+
+/// When a window starts again: the time today, and the day as well later on.
+fn again(t: i64, now: i64) -> String {
+    match t - now { left if left <= 0 => "started again".into(), left if left < 3600 => format!("resets in {}", about(left.max(60))), left => format!("resets {}", theme::date(t, if left < 20 * 3600 { "%H:%M" } else { "%a %H:%M" })) }
+}
+
+fn limit(ui: &mut Ui, l: &Limit, now: i64) {
+    // What was used in a window that is over says nothing about the new one.
+    let over = l.resets.is_some_and(|t| t <= now);
+    let part = if over { 0.0 } else { (l.percent / 100.0).clamp(0.0, 1.0) as f32 };
+    let color = if part >= 0.9 { theme::danger(ui) } else if part >= 0.7 { theme::warn(ui) } else { theme::ok(ui) };
+    let r = ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.horizontal(|ui| {
+            ui.label(window(l));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let used = if over { "new".into() } else { l.money.map_or_else(|| format!("{:.0}%", l.percent), |(used, of)| format!("${used:.0} of ${of:.0}")) };
+                ui.label(RichText::new(used).color(if part >= 0.7 { color } else { ui.visuals().strong_text_color() }));
+                if let Some(t) = l.resets { ui.add(egui::Label::new(RichText::new(again(t, now)).weak()).truncate()); }
+            });
+        });
+        let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), egui::Sense::hover());
+        let v = ui.visuals();
+        ui.painter().rect_filled(bar, 3.0, v.weak_text_color().gamma_multiply(0.25));
+        if part > 0.0 { ui.painter().rect_filled(egui::Rect::from_min_size(bar.min, vec2((bar.width() * part).max(6.0), 6.0)), 3.0, color); }
+    }).response;
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, format!("{}: {:.0}% used", window(l), part * 100.0)));
+    r.on_hover_text(match l.resets { Some(t) => format!("Used of what the plan allows. Starts again {}", theme::date(t, "%A %d %B, %H:%M")), None => "Used of what the plan allows".into() });
+}
+
+/// What each agent's account has used of its plan.
+fn accounts(ui: &mut Ui, all: &[Account], changing: bool, refused: Option<&str>, now: i64, agents: &Agents, out: &mut Option<Do>) {
+    if all.is_empty() { return }
+    theme::card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 6.0;
+        for (i, a) in all.iter().enumerate() {
+            if i > 0 { ui.add_space(4.0); ui.separator(); ui.add_space(2.0) }
+            ui.horizontal(|ui| {
+                ui.set_min_height(26.0);
+                ui.label(RichText::new(a.kind.name()).color(ui.visuals().strong_text_color()));
+                if let Some(p) = &a.plan { ui.weak(plan(p)); }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if a.meter {
+                        ui.menu_button(icon::DOTS_THREE, |ui| if ui.add_enabled(!changing, egui::Button::new("Stop showing the usage")).on_hover_text("Takes RustGate's script out of the settings of Claude Code on this server").clicked() { agents.meter(false); ui.close() }).response.on_hover_text("More");
+                    }
+                    if a.told == Told::Off {
+                        if changing { ui.spinner(); } else if ui.button("Show usage").clicked() { *out = Some(Do::Ask) }
+                    }
+                    if let Some(t) = a.at { ui.weak(if now - t < 90 { "now".into() } else { format!("{} ago", about(now - t)) }).on_hover_text(format!("As the agent last heard it, {}. It hears it with every answer", theme::date(t, "%A %H:%M"))); }
+                });
+            });
+            for l in &a.limits { limit(ui, l, now) }
+            let help = match a.told {
+                Told::Known | Told::Off => "",
+                Told::Soon if a.kind == Kind::Codex => "Appears after its next answer, if you signed in with a ChatGPT plan",
+                Told::Soon => "Appears after its next answer, if you signed in with a Claude plan",
+                Told::Never => "Does not tell other programs how much of the plan is used",
+            };
+            if !help.is_empty() { ui.add(egui::Label::new(RichText::new(help).weak()).wrap()); }
+            if a.kind == Kind::Claude && let Some(e) = refused { theme::notice(ui, theme::danger(ui), icon::WARNING_CIRCLE, &format!("Nothing was changed: {e}")) }
+        }
+    });
+}
+
+/// `free_workspace` as "Free workspace".
+fn plan(p: &str) -> String { let t = p.replace('_', " "); let mut c = t.chars(); c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect()) }
+
+/// Asks before anything is changed on the server.
+pub fn ask(ctx: &egui::Context, server: &str) -> Option<bool> {
     let mut out = None;
-    let v = agents.view();
-    let v = &*v;
+    let modal = theme::modal(ctx, "claude usage").show(ctx, |ui| {
+        ui.set_max_width(440.0);
+        ui.label(RichText::new("Show how much of your Claude plan is used?").size(18.0).strong());
+        ui.add_space(8.0);
+        ui.label(format!("Claude Code tells this only to its own status line. RustGate can add a small script there, in the settings of Claude Code on {server}."));
+        ui.add_space(8.0);
+        for t in ["Your own status line stays as it is, if you have one", "Your sign-in is never read, and nothing is sent to anyone else", "You can take it out again here at any time"] {
+            ui.horizontal_top(|ui| { ui.label(RichText::new(icon::CHECK).color(theme::ok(ui))); ui.add(egui::Label::new(t).wrap()); });
+        }
+        ui.add_space(14.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.add(theme::primary("Add it")).clicked() { out = Some(true) }
+            if ui.button("Cancel").clicked() { out = Some(false) }
+        });
+    });
+    if modal.should_close() { out = Some(false) }
+    out
+}
+
+/// The parts of the list, in the order in which they matter.
+const GROUPS: [(State, &str); 4] = [(State::Waiting, "Needs you"), (State::Working, "Working"), (State::Running, "Running"), (State::Idle, "Ready")];
+
+pub fn waiting(agents: &Agents) -> usize { agents.view().agents.iter().filter(|a| a.state == State::Waiting && a.pid.is_some()).count() }
+
+/// Lets the user choose what to be told about.
+pub fn tell(ui: &mut Ui, s: &mut AgentSettings) {
+    ui.checkbox(&mut s.waiting, "Tell me when an agent needs an answer");
+    ui.checkbox(&mut s.done, "Tell me when an agent has finished");
+}
+
+pub fn ui(ui: &mut Ui, agents: &Agents, now_told: AgentSettings) -> Option<Do> {
+    let mut out = None;
+    let v = agents.view().clone();
+    let now = jiff::Timestamp::now().as_second();
+    // Times on screen go on while nothing else happens.
+    ui.ctx().request_repaint_after(std::time::Duration::from_secs(20));
     egui::Frame::new().inner_margin(12).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new("AI agents").size(16.0).color(ui.visuals().strong_text_color()));
-            let waiting = v.agents.iter().filter(|a| a.state == State::Waiting && a.pid.is_some()).count();
-            if waiting > 0 { theme::chip(ui, &format!("{} you", if waiting == 1 { "1 needs".into() } else { format!("{waiting} need") }), theme::warn(ui)) }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| if theme::icon_button(ui, icon::ARROW_CLOCKWISE, "Look again now").clicked() { agents.refresh() });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (glyph, name) = if now_told.any() { (icon::BELL_RINGING, "Notifications are on") } else { (icon::BELL_SLASH, "Notifications are off") };
+                let r = theme::toggle(ui, now_told.any(), glyph, "", name);
+                egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                    ui.label(RichText::new("Notifications").color(ui.visuals().strong_text_color()));
+                    let mut s = now_told;
+                    tell(ui, &mut s);
+                    ui.weak("For the agents on all your servers");
+                    if s != now_told { out = Some(Do::Tell(s)) }
+                });
+                if theme::icon_button(ui, icon::ARROW_CLOCKWISE, "Look again now").clicked() { agents.refresh() }
+            });
         });
         ui.add_space(4.0);
         if let Some(e) = &v.problem { theme::notice(ui, theme::warn(ui), icon::WARNING, &format!("Not up to date: {e}")); ui.add_space(6.0) }
         if !v.known { if v.problem.is_none() { ui.horizontal(|ui| { ui.spinner(); ui.weak("Looking for agents…"); }); } return }
-        if v.agents.is_empty() { theme::empty(ui, icon::ROBOT, "No agents on this server", "Claude Code, Codex, Gemini CLI and others appear here as soon as they run in this account."); return }
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            accounts(ui, &v.accounts, v.changing, v.refused.as_deref(), now, agents, &mut out);
+            if v.agents.is_empty() { theme::empty(ui, icon::ROBOT, "No agents are running", "Claude Code, Codex, Gemini CLI and others appear here as soon as they run in this account."); return }
             let (on, off): (Vec<_>, Vec<_>) = v.agents.iter().partition(|a| a.pid.is_some());
-            for a in on { one(ui, a, &mut out) }
+            for (s, title) in GROUPS {
+                let mut some = on.iter().filter(|a| a.state == s).peekable();
+                if some.peek().is_none() { continue }
+                let color = state(ui, s).0;
+                ui.add_space(8.0);
+                ui.horizontal(|ui| { theme::dot(ui, color); ui.label(RichText::new(title).color(ui.visuals().strong_text_color())); ui.weak(on.iter().filter(|a| a.state == s).count().to_string()); });
+                ui.add_space(2.0);
+                for a in some { one(ui, a, now, &mut out) }
+            }
             if !off.is_empty() {
-                egui::CollapsingHeader::new(format!("Not running ({})", off.len())).id_salt("off").show_unindented(ui, |ui| for a in off { one(ui, a, &mut out) });
+                ui.add_space(8.0);
+                egui::CollapsingHeader::new(format!("Not running  {}", off.len())).id_salt("off").show_unindented(ui, |ui| for a in off { one(ui, a, now, &mut out) });
             }
         });
     });
     out
 }
 
-fn one(ui: &mut Ui, a: &Agent, out: &mut Option<Do>) {
+/// One line of small text, whose parts are left out when there is nothing to say.
+fn line(ui: &mut Ui, parts: &[String]) -> egui::Response {
+    ui.add(egui::Label::new(RichText::new(parts.iter().filter(|p| !p.is_empty()).map(String::as_str).collect::<Vec<_>>().join("  ·  ")).size(12.5).weak()).truncate())
+}
+
+fn one(ui: &mut Ui, a: &Agent, now: i64, out: &mut Option<Do>) {
     let v = ui.visuals();
-    let edge = if a.state == State::Waiting && a.pid.is_some() { egui::Stroke::new(1.0, theme::warn(ui)) } else { v.widgets.noninteractive.bg_stroke };
-    egui::Frame::new().fill(v.window_fill).stroke(edge).corner_radius(10).inner_margin(12).show(ui, |ui| {
+    let needs = a.state == State::Waiting && a.pid.is_some();
+    let edge = if needs { egui::Stroke::new(1.0, theme::warn(ui)) } else { v.widgets.noninteractive.bg_stroke };
+    let (label, help) = way(a);
+    let can = a.place == Place::Here || a.open().is_some();
+    egui::Frame::new().fill(v.window_fill).stroke(edge).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 5.0;
-        let (color, text) = state(ui, a.state);
-        ui.horizontal(|ui| {
-            theme::dot(ui, color);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                theme::chip(ui, text, color);
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(theme::name(&a.name, 14.0, Some(ui.visuals().strong_text_color()))).truncate()).on_hover_text(&a.name));
-            });
-        });
-        ui.add(egui::Label::new(RichText::new(format!("{}  ·  {}", a.kind.name(), place(a))).weak()).truncate());
-        if !a.folder.is_empty() { ui.add(egui::Label::new(RichText::new(format!("{}  {}", icon::FOLDER_SIMPLE, end(&a.folder))).weak()).truncate()).on_hover_text(&a.folder); }
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.horizontal(|ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let b = if needs { theme::primary(label) } else { egui::Button::new(label) };
+            let r = ui.add_enabled(can, b.min_size(vec2(64.0, 26.0))).on_hover_text(help).on_disabled_hover_text(help);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can, format!("{label}: {}", a.name)));
+            if r.clicked() { *out = Some(match a.open() { Some(command) => Do::Open { name: a.name.clone(), command }, None => Do::Look }) }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(theme::name(&a.name, 14.0, Some(ui.visuals().strong_text_color()))).truncate()).on_hover_text(&a.name));
+        }));
+        let time = match a.since { Some(t) if a.pid.is_some() => format!("for {}", about(now - t)), _ if a.started > 0 && a.pid.is_some() => format!("since {}", theme::date(a.started, if now - a.started < 20 * 3600 { "%H:%M" } else { "%a %H:%M" })), _ => String::new() };
+        line(ui, &[a.kind.name().into(), time, place(a)]);
+        if !a.folder.is_empty() { line(ui, &[end(&a.folder)]).on_hover_text(&a.folder); }
         if let Some(u) = &a.usage {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
-                if !u.model.is_empty() { ui.label(&u.model).on_hover_text("Model"); }
-                if u.context > 0 { ui.label(format!("{} tokens", tokens(u.context))).on_hover_text("How long the conversation is now. Every answer reads all of it again"); }
-                if let Some(c) = u.cost.filter(|c| *c > 0.0) { ui.label(format!("${c:.2}")).on_hover_text("What the agent last noted for this session, at the prices of the API. With a subscription you do not pay this"); }
-            });
-            for l in &u.limits { limit(ui, l) }
+            let cost = u.cost.filter(|c| *c > 0.0).map(|c| format!("${c:.2}")).unwrap_or_default();
+            line(ui, &[u.model.trim_start_matches("claude-").into(), if u.context > 0 { format!("{} tokens", tokens(u.context)) } else { String::new() }, cost])
+                .on_hover_text("The model, how long the conversation is now, and what it would have cost at the prices of the API. With a plan you do not pay that");
         }
-        ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            let (label, help) = way(a);
-            let can = a.place == Place::Here || a.open().is_some();
-            let b = if a.state == State::Waiting && a.pid.is_some() { theme::primary(label) } else { egui::Button::new(label) };
-            if ui.add_enabled(can, b.min_size(vec2(84.0, 28.0))).on_hover_text(help).on_disabled_hover_text(help).clicked() {
-                *out = Some(match a.open() { Some(command) => Do::Open { name: a.name.clone(), command }, None => Do::Look });
-            }
-            if a.started > 0 && a.pid.is_some() { ui.weak(format!("since {}", theme::date(a.started, "%a %H:%M"))); }
-        });
     });
-    ui.add_space(6.0);
+    ui.add_space(4.0);
 }
 
 #[cfg(test)]
@@ -140,6 +257,10 @@ mod tests {
     fn says_numbers_shortly() {
         assert_eq!([tokens(999), tokens(303_417), tokens(1_250_000)], ["999", "303K", "1.2M"]);
         assert_eq!([end("/srv/shop"), end("/home/someone/projects/customers/shop/backend")], ["/srv/shop", "…/shop/backend"]);
-        assert_eq!([span(300), span(10_080), span(60), span(45)], ["5 hours", "7 days", "1 hour", "45 minutes"]);
+        let l = |minutes| window(&Limit { minutes, percent: 0.0, resets: None, money: None });
+        assert_eq!([l(300), l(10_080), l(1440), l(45), l(0)], ["5 hours", "Week", "1 day", "45 minutes", "Spending"]);
+        assert_eq!([about(-5), about(59), about(3599), about(7300), about(200_000)], ["0 s", "59 s", "59 min", "2 h", "2 days"]);
+        assert_eq!([again(10, 10), again(10, 5), again(1810, 10)], ["started again", "resets in 1 min", "resets in 30 min"]);
+        assert_eq!([plan("plus"), plan("free_workspace"), plan("")], ["Plus", "Free workspace", ""]);
     }
 }

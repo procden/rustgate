@@ -6857,7 +6857,7 @@ dependencies = [
 
 [[package]]
 name = "rustgate"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -6878,16 +6878,19 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "skrifa",
+ "tempfile",
  "tokio",
+ "tokio-stream",
  "unicode-bidi",
  "windows 0.101.0",
  "x11rb",
+ "zbus",
  "zeroize",
 ]
 
 [[package]]
 name = "rustgate-core"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -6907,7 +6910,7 @@ dependencies = [
 
 [[package]]
 name = "rustgate-courier"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "anyhow",
  "blake3",
@@ -6922,7 +6925,7 @@ dependencies = [
 
 [[package]]
 name = "rustgate-proto"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "aes 0.9.4",
  "alacritty_terminal",
@@ -7288,6 +7291,8 @@ version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash 0.2.0",
+ "indexmap",
  "itoa",
  "memchr",
  "serde",
@@ -8079,6 +8084,7 @@ dependencies = [
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
+ "tracing",
  "windows-link 0.101.0",
 ]
 
@@ -9955,6 +9961,7 @@ dependencies = [
  "rustix 1.1.7",
  "serde",
  "serde_repr",
+ "tokio",
  "tracing",
  "uds_windows",
  "uuid",

@@ -11,8 +11,8 @@ BEGIN
       VALUE "FileDescription", "RustGate remote connection manager"
       VALUE "ProductName", "RustGate"
       VALUE "OriginalFilename", "RustGate.exe"
-      VALUE "FileVersion", "0.7.9"
-      VALUE "ProductVersion", "0.7.9"
+      VALUE "FileVersion", "0.7.10"
+      VALUE "ProductVersion", "0.7.10"
     END
   END
   BLOCK "VarFileInfo"
