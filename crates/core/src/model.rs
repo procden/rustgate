@@ -539,12 +539,28 @@ pub struct Visit {
     pub error: Option<String>,
 }
 
+/// What an AI agent on a server did on this computer, or wanted to do.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Deed {
+    pub at: u64,
+    /// Name of the connection it came through.
+    pub server: String,
+    pub text: String,
+    /// It only looked at something.
+    pub look: bool,
+    /// The user said no, or it was not possible.
+    pub refused: bool,
+    pub failed: bool,
+}
+
 /// A deleted connection that can still be restored.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Deleted { pub at: u64, pub connection: Connection }
 
 pub const MAX_HISTORY: usize = 1000;
+pub const MAX_DEEDS: usize = 500;
 
 /// Everything RustGate persists. Only ever written to disk encrypted.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -557,6 +573,8 @@ pub struct Database {
     pub trash: Vec<Deleted>,
     /// Newest last.
     pub history: Vec<Visit>,
+    /// What AI agents did on this computer, newest last.
+    pub deeds: Vec<Deed>,
     /// Starting values for new connections of each kind.
     pub templates: BTreeMap<Protocol, Connection>,
     /// Connections open when the program was last used.
@@ -761,6 +779,12 @@ impl Database {
         self.history.push(v);
         let extra = self.history.len().saturating_sub(MAX_HISTORY);
         self.history.drain(..extra);
+    }
+
+    /// Drops what was only read first, so that nobody can push out a change by reading a lot.
+    pub fn record(&mut self, d: Deed) {
+        self.deeds.push(d);
+        while self.deeds.len() > MAX_DEEDS { let old = self.deeds.iter().position(|d| d.look).unwrap_or(0); self.deeds.remove(old); }
     }
 }
 

@@ -85,6 +85,8 @@ pub enum Request {
     News(Agent),
     /// An agent asks to change something on this computer.
     Asked,
+    /// Agents did something here that is to be written down.
+    Did,
     /// What to tell about agents from now on.
     Tell(AgentSettings),
     /// Asks which connection these files of this one go to.
@@ -296,6 +298,7 @@ impl Tab {
         if let Some(found) = self.choosing.as_ref().and_then(|d| d.done()) { self.choosing = None; self.offer_own(&found) }
         if let Some(Session::Ssh(x)) = &mut self.session && let Some(f) = &mut x.files { self.out.extend(f.said.drain(..).map(|(bad, t)| Request::Say(bad, t))) }
         if self.panel.reach.poll(look.locked) { self.out.push(Request::Asked) }
+        if self.panel.reach.is_due() && !look.locked { self.out.push(Request::Did) }
         // On a desktop this does nothing before the user says so.
         if matches!(self.state, State::Connected) && (self.panel.on || look.agents.any() && self.c.protocol == Protocol::Ssh) { self.watch(ctx) }
         if let Some(a) = &self.panel.agents {
@@ -528,6 +531,9 @@ impl Tab {
     }
 
     /// The button for them in the bar.
+    /// What agents did on this computer since this was called last.
+    pub fn deeds(&mut self) -> Vec<rustgate_core::model::Deed> { let n = self.c.display_name().to_owned(); self.panel.reach.fresh(&n) }
+
     fn agents_button(&mut self, ui: &mut Ui, narrow: bool) {
         let able = match &self.session { Some(Session::Ssh(_)) => Ok(()), Some(Session::Rdp(..)) => self.direct(), _ => return };
         let n = self.panel.agents.as_ref().map_or(0, crate::agents::waiting) + usize::from(self.panel.reach.asks());

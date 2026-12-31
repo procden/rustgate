@@ -62,6 +62,8 @@ pub struct App {
     quit: bool,
     /// Visits that ended while the vault was locked.
     visits: Vec<Visit>,
+    /// What AI agents did on this computer.
+    deeds: Vec<rustgate_core::model::Deed>,
     reopened: bool,
     toasts: Toasts,
     transfers: Transfers,
@@ -85,7 +87,7 @@ impl App {
         Ok(Self {
             updates: Updates::new(&path), rt, path, vault: None, password: Secret::default(), repeat: Secret::default(), error: None, slots: vec![], active: None, splits: vec![], panes: vec![], fronted: None, full: false, shared: Arc::default(),
             sidebar: Sidebar::default(), hide_sidebar: false, home: Home::default(), settings: None, palette: None, tools: Tools::default(), checks: Checks::default(),
-            editor: None, bulk: None, login: None, remove: None, folder: None, ask: None, quit: false, visits: vec![], reopened: false, toasts: Toasts::default(), transfers: Transfers::default(), send: None, undo: None, clipboard: Clipboard::default(), notifier: None, passes: 0,
+            editor: None, bulk: None, login: None, remove: None, folder: None, ask: None, quit: false, visits: vec![], deeds: vec![], reopened: false, toasts: Toasts::default(), transfers: Transfers::default(), send: None, undo: None, clipboard: Clipboard::default(), notifier: None, passes: 0,
         })
     }
 
@@ -331,6 +333,7 @@ impl App {
             Request::Run { name, command } => { self.duplicate(ctx, id, Some((name, command))); }
             Request::News(a) => self.news(ctx, id, &a),
             Request::Asked => self.asked(ctx, id),
+            Request::Did => { let d = self.slots[i].tab().deeds(); self.deeds.extend(d); self.remember_visits() }
             Request::Tell(a) => if let Some(v) = &mut self.vault {
                 v.db.settings.agents = a;
                 if let Some(s) = &mut self.settings { s.set_agents(a) }
@@ -362,8 +365,9 @@ impl App {
             }
             Request::Say(bad, text) => if bad { self.toasts.error(text) } else { self.toasts.info(text) },
             Request::Ended(seconds, error) => {
-                let v = visit(&self.slots[i].tab(), seconds, error);
+                let (v, d) = { let mut t = self.slots[i].tab(); (visit(&t, seconds, error), t.deeds()) };
                 self.visits.push(v);
+                self.deeds.extend(d);
                 self.remember_visits();
             }
         }
@@ -392,10 +396,11 @@ impl App {
     /// Writes finished visits to the history, once the vault is open.
     fn remember_visits(&mut self) {
         let Some(v) = &mut self.vault else { return };
-        if self.visits.is_empty() { return }
-        let visits = std::mem::take(&mut self.visits);
+        if self.visits.is_empty() && self.deeds.is_empty() { return }
+        let (visits, deeds) = (std::mem::take(&mut self.visits), std::mem::take(&mut self.deeds));
         if !v.db.settings.keep_history { return }
         for x in visits { v.db.remember(x) }
+        for x in deeds { v.db.record(x) }
         self.save();
     }
 
@@ -1275,6 +1280,7 @@ impl App {
             t.disconnect();
             let out = std::mem::take(&mut t.out);
             for r in out { if let Request::Ended(seconds, error) = r { self.visits.push(visit(&t, seconds, error)) } }
+            self.deeds.extend(t.deeds());
         }
         self.transfers.end();
         self.remember_visits();

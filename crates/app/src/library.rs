@@ -6,7 +6,7 @@ use rustgate_core::{model::{LoginFrom, Settings}, vault::Vault};
 use crate::{settings::Out, sidebar::Action, theme::{self, icon}};
 
 #[derive(Default)]
-pub struct Library { filter: String, sure: Option<String> }
+pub struct Library { filter: String, sure: Option<String>, /** What agents did, in place of the visits. */ agents: bool }
 
 /// A line with a picture, two texts and buttons on the right.
 fn line(ui: &mut Ui, glyph: &str, color: egui::Color32, title: &str, below: &str, buttons: impl FnOnce(&mut Ui)) {
@@ -72,14 +72,19 @@ impl Library {
         ui.horizontal(|ui| {
             self.search(ui);
             ui.checkbox(&mut s.keep_history, "Keep a history");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| if !vault.db.history.is_empty() {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| if !vault.db.history.is_empty() || !vault.db.deeds.is_empty() {
                 if self.sure.as_deref() == Some("history") {
                     if ui.button("Keep").clicked() { self.sure = None }
-                    if ui.add(theme::destructive("Delete everything")).clicked() { vault.db.history.clear(); self.sure = None; let _ = vault.save(); }
+                    if ui.add(theme::destructive("Delete everything")).clicked() { vault.db.history.clear(); vault.db.deeds.clear(); self.sure = None; let _ = vault.save(); }
                 } else if ui.button("Clear history").clicked() { self.sure = Some("history".into()) }
             });
         });
         ui.add_space(6.0);
+        if vault.db.deeds.is_empty() { self.agents = false } else {
+            theme::segmented(ui, &mut self.agents, &[(false, "Connections".into()), (true, "AI agents on this computer".into())]);
+            ui.add_space(6.0);
+        }
+        if self.agents { self.deeds(ui, vault); return out }
         if vault.db.history.is_empty() { theme::empty(ui, icon::CLOCK_COUNTER_CLOCKWISE, "Nothing here yet", "Connections you open are listed here with date and duration."); return out }
         let mut day = String::new();
         let rows: Vec<_> = vault.db.history.iter().rev().filter(|v| self.wanted(&format!("{} {} {}", v.name, v.address, v.protocol.label()))).take(300).collect();
@@ -94,6 +99,22 @@ impl Library {
             });
         }
         out
+    }
+
+    /// What AI agents did on this computer, or wanted to do.
+    fn deeds(&self, ui: &mut Ui, vault: &Vault) {
+        let mut day = String::new();
+        let rows: Vec<_> = vault.db.deeds.iter().rev().filter(|d| self.wanted(&format!("{} {}", d.server, d.text))).take(300).collect();
+        if rows.is_empty() { ui.weak("Nothing matches."); }
+        for r in rows {
+            let d = theme::date(r.at as i64, "%A, %-d %B %Y");
+            if d != day { ui.add_space(8.0); ui.label(RichText::new(&d).strong()); day = d }
+            let glyph = if r.look { icon::EYE } else if r.text.starts_with("Run ") { icon::TERMINAL_WINDOW } else { icon::PENCIL_SIMPLE };
+            line(ui, glyph, if r.look { ui.visuals().weak_text_color() } else { theme::warn(ui) }, &r.text, &format!("{}  ·  {}", theme::date(r.at as i64, "%H:%M"), r.server), |ui| {
+                if r.refused { theme::chip(ui, "Refused", theme::warn(ui)) } else if r.failed { theme::chip(ui, "Not possible", theme::danger(ui)) }
+                if theme::icon_button(ui, icon::COPY, "Copy the whole text").clicked() { ui.ctx().copy_text(r.text.clone()) }
+            });
+        }
     }
 
     pub fn trash(&mut self, ui: &mut Ui, vault: &mut Vault, s: &mut Settings) -> Option<Out> {

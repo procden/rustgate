@@ -182,7 +182,7 @@ fn agents_reach_this_computer_through_the_connection() {
     std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let (s, _rx) = open(&rt, &a.c);
     let s = Arc::new(s);
-    let gate = Gate::new(Rules { folders: vec![mine.clone()], change: false }, vec![], || {});
+    let gate = Gate::new(Rules { folders: vec![mine.clone()], change: false, commands: None }, vec![], || {});
     let weak = Arc::downgrade(&s);
     let door = Door::open(rt.handle(), move || weak.upgrade().map(|s| s.access()), move |m| (m != Machine::Windows).then(|| h.clone()), gate.clone(), || {});
     common::wait("the door", || door.stage() != Stage::Opening);
