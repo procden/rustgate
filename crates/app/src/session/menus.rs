@@ -217,6 +217,8 @@ impl Tab {
         let (ssh, dir, name) = (self.c.protocol.is_ssh(), self.downloads_dir.clone(), self.c.display_name().to_owned());
         let mut said = vec![];
         let Some((s, v)) = self.terminal() else { return };
+        if item(ui, icon::PENCIL_SIMPLE, "Edit what I am typing…") { v.compose(s) }
+        if v.files && item(ui, icon::FILE_TEXT, "Edit a file…") { v.open = Some(String::new()) }
         if item(ui, icon::MAGNIFYING_GLASS, "Find…") { v.search() }
         if item(ui, icon::COPY, "Copy everything") { ui.ctx().copy_text(crate::term::all_text(s)); said.push((false, "Copied".to_owned())) }
         if item(ui, icon::FLOPPY_DISK, "Save everything…") && let Some(p) = target(&name, "txt", &dir) {

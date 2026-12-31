@@ -12,7 +12,7 @@ pub struct Palette { text: String, at: usize }
 pub enum Chosen { Tab(u64), Act(Action), Command(Command) }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Command { ToggleList, FullScreen, Detach, AttachAll, Reconnect, Disconnect, CloseTab, CloseAll, Home, Files, Find, Duplicate, Columns, Rows, Grid, Alone }
+pub enum Command { ToggleList, FullScreen, Detach, AttachAll, Reconnect, Disconnect, CloseTab, CloseAll, Home, Files, Find, Compose, EditFile, Duplicate, Columns, Rows, Grid, Alone }
 
 struct Hit { score: u32, icon: &'static str, color: Option<egui::Color32>, text: String, detail: String, go: Chosen }
 
@@ -25,7 +25,7 @@ pub fn score(query: &str, text: &str, more: &str) -> Option<u32> {
     })
 }
 
-const COMMANDS: [(Command, &str, &str, &str, bool); 16] = [
+const COMMANDS: [(Command, &str, &str, &str, bool); 18] = [
     (Command::FullScreen, icon::CORNERS_OUT, "Full screen", "Ctrl+Alt+Enter", true),
     (Command::Detach, icon::ARROW_SQUARE_OUT, "Move this tab to its own window", "detach", true),
     (Command::Duplicate, icon::COPY_SIMPLE, "Duplicate this tab", "second session same server again", true),
@@ -35,6 +35,8 @@ const COMMANDS: [(Command, &str, &str, &str, bool); 16] = [
     (Command::Alone, icon::SQUARE, "Show one tab at a time", "split view end single", true),
     (Command::AttachAll, icon::ARROW_SQUARE_IN, "Bring all windows back", "attach", false),
     (Command::Files, icon::FOLDERS, "Show or hide the files of this server", "sftp", true),
+    (Command::Compose, icon::PENCIL_SIMPLE, "Edit what I am typing in this terminal", "Ctrl+Shift+E text editor command", true),
+    (Command::EditFile, icon::FILE_TEXT, "Edit a file on this server", "text editor open", true),
     (Command::Find, icon::MAGNIFYING_GLASS, "Find in this terminal", "Ctrl+Shift+F", true),
     (Command::Reconnect, icon::ARROW_CLOCKWISE, "Reconnect", "", true),
     (Command::Disconnect, icon::PLUGS, "Disconnect", "", true),

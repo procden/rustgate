@@ -3,7 +3,9 @@
 mod app;
 mod bidi;
 mod clipboard;
+mod code;
 mod complete;
+mod compose;
 mod downloads;
 mod editor;
 mod explorer;

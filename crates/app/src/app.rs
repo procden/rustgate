@@ -706,6 +706,8 @@ impl App {
             Command::Grid => self.arrange(Shape::Grid),
             Command::Alone => if let Some(id) = shown { self.splits.retain(|s| !s.has(id)) },
             Command::Files => tab(self, &|t| t.toggle_files(&look)),
+            Command::Compose => tab(self, &Tab::compose),
+            Command::EditFile => tab(self, &Tab::edit_file),
             Command::Find => tab(self, &Tab::find),
         }
     }
@@ -784,7 +786,7 @@ impl App {
                         let group = self.active.map(|id| self.group(id)).unwrap_or_default();
                         for (n, s) in self.slots.iter().enumerate() {
                             let t = s.tab();
-                            let (r, close) = ui.push_id(s.id, |ui| tab_button(ui, &t, Some(s.id) == self.active && s.window.is_none(), group.contains(&s.id), s.window.is_some())).inner;
+                            let (r, close) = ui.push_id(s.id, |ui| tab_button(ui, &t, Some(s.id) == self.active && s.window.is_none() && self.settings.is_none(), group.contains(&s.id), s.window.is_some())).inner;
                             places.push(r.rect);
                             if Some(s.id) == self.active && !ui.input(|i| i.pointer.any_down()) && !ui.clip_rect().contains_rect(r.rect) && ui.data(|d| d.get_temp::<u64>(egui::Id::unique("last tab"))) != Some(s.id) { r.scroll_to_me(None) }
                             if close || r.middle_clicked() { act = Some(Do::Close(vec![s.id])) }
@@ -897,7 +899,7 @@ impl App {
             theme::set_front(&ctx, on);
             // Tabs of one kind must not share widget state.
             ui.scope_builder(egui::UiBuilder::new().id_salt(id).max_rect(*rect), |ui| { ui.set_clip_rect(rect.intersect(ui.clip_rect())); s.tab().ui(ui, &look, &place) });
-            if place.split { ui.painter().rect_stroke(*rect, 0.0, if on { (1.5, theme::ACCENT) } else { (1.0, ui.visuals().widgets.noninteractive.bg_stroke.color) }, egui::StrokeKind::Inside); }
+            if place.split { ui.painter().rect_stroke(*rect, 0.0, if on { (2.0, theme::ACCENT) } else { (1.0, ui.visuals().widgets.noninteractive.bg_stroke.color) }, egui::StrokeKind::Inside); }
             news |= !s.tab().out.is_empty();
         }
         theme::set_front(&ctx, true);
@@ -1080,8 +1082,10 @@ fn tab_button(ui: &mut Ui, t: &Tab, on: bool, seen: bool, away: bool) -> (egui::
     let (rect, r) = ui.allocate_exact_size(egui::vec2(width, 34.0), egui::Sense::click_and_drag());
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, name));
     let p = ui.painter();
-    p.rect_filled(rect, 8.0, if on || seen { v.window_fill } else if r.hovered() { v.widgets.hovered.weak_bg_fill } else { v.faint_bg_color });
-    if on || r.has_focus() { p.rect_stroke(rect, 8.0, (1.0, if r.has_focus() { theme::ACCENT } else { v.widgets.noninteractive.bg_stroke.color }), egui::StrokeKind::Inside); }
+    // The tab in use is tinted and framed, so that it stands out in every row of tabs.
+    let tint = |by| v.panel_fill.lerp_to_gamma(theme::ACCENT, by);
+    p.rect_filled(rect, 8.0, if on { tint(if v.dark_mode { 0.26 } else { 0.18 }) } else if r.hovered() { v.widgets.hovered.weak_bg_fill } else if seen { tint(0.08) } else { v.faint_bg_color });
+    if on || r.has_focus() { p.rect_stroke(rect, 8.0, (if on { 1.5 } else { 1.0 }, theme::ACCENT), egui::StrokeKind::Inside); }
     // The user's own mark, or the accent under the tab in front.
     if let Some(c) = theme::mark(ui, t.c.color).or(on.then_some(theme::ACCENT)).or(seen.then_some(theme::ACCENT.gamma_multiply(0.45))) { p.rect_filled(egui::Rect::from_min_max(rect.left_bottom() + egui::vec2(9.0, -3.0), rect.right_bottom() - egui::vec2(9.0, 0.5)), 1.5, c); }
     let y = rect.center().y;

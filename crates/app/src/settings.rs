@@ -353,10 +353,11 @@ fn sample(ui: &mut Ui, t: &rustgate_core::model::TerminalSettings, size: f32) {
 }
 
 fn keyboard(ui: &mut Ui) {
-    const KEYS: [(&str, &[(&str, &str)]); 4] = [
+    const KEYS: [(&str, &[(&str, &str)]); 5] = [
         ("Everywhere", &[("/", "Search everything, unless you are typing in a field or session"), ("Ctrl+Shift+K", "Search everything, also inside a terminal"), ("Ctrl+Shift+N", "New connection"), ("Ctrl+Shift+B", "Show or hide the list"), ("Ctrl+Shift+L", "Lock"), ("Ctrl+Enter", "Save and connect in the editor")]),
         ("Sessions", &[("Ctrl+Alt+Enter", "Full screen on or off, also in remote desktops"), ("F11", "Full screen on or off, except in remote desktops"), ("Ctrl+Shift+D", "Move to its own window or back, except in remote desktops"), ("Ctrl+Tab", "Next tab, except in remote desktops"), ("Ctrl+Shift+W", "Close tab, except in remote desktops"), ("Drag a tab to an edge", "Show it beside the session there"), ("Drag a tab to the middle", "Move it to its own window"), ("Middle click", "Close a tab")]),
-        ("Terminal", &[("Ctrl+Shift+F", "Find"), ("Ctrl+C", "Copy if text is selected, otherwise stop the program"), ("Ctrl+V", "Paste"), ("Shift+PageUp", "Scroll back"), ("Ctrl+wheel, Ctrl++, Ctrl+-", "Larger or smaller text"), ("Ctrl+0", "Text size of the settings")]),
+        ("Terminal", &[("Ctrl+Shift+E", "Edit what you are typing in a text editor"), ("Ctrl+Shift+F", "Find"), ("Ctrl+C", "Copy if text is selected, otherwise stop the program"), ("Ctrl+V", "Paste"), ("Shift+PageUp", "Scroll back"), ("Ctrl+wheel, Ctrl++, Ctrl+-", "Larger or smaller text"), ("Ctrl+0", "Text size of the settings")]),
+        ("Text editor", &[("Ctrl+S", "Save the file"), ("Ctrl+Enter", "Send the command"), ("Ctrl+F, Ctrl+H", "Find, replace"), ("F3, Shift+F3", "Next, previous match"), ("Ctrl+G", "Go to a line"), ("Ctrl+Z, Ctrl+Y", "Undo, redo"), ("Ctrl+/", "Turn lines into comments and back"), ("Tab, Shift+Tab", "Move the selected lines right or left")]),
         ("Lists and files", &[("Enter, F2, Delete", "Open, edit or delete"), ("Ctrl+click, Shift+click", "Select several"), ("Tab", "Complete the folder typed above the list"), ("Backspace", "Folder above"), ("F5", "Refresh")]),
     ];
     for (title, keys) in KEYS {

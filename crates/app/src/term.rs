@@ -13,7 +13,7 @@ use egui::{Align2, Color32, Event, FontId, Key, Pos2, Rect, Sense, Ui, Vec2, vec
 use rustgate_core::model::{Cursor, TerminalSettings};
 use rustgate_proto::terminal::{Replies, Shell, Size};
 
-use crate::{bidi::{self, Order}, fonts, keys, scrollbar::{self, Bar, Marks, Range, Went}, sidebar::item, theme::{self, icon}};
+use crate::{bidi::{self, Order}, compose::{self, Compose, Done, Prompt}, fonts, keys, scrollbar::{self, Bar, Marks, Range, Went}, sidebar::item, theme::{self, icon}};
 
 /// Background, text, and the sixteen colours programs choose from.
 pub struct Scheme { pub name: &'static str, pub bg: u32, pub fg: u32, select: u32, base: [u32; 16] }
@@ -132,11 +132,30 @@ pub struct TermView {
     bar: Bar,
     /// The button that leads to the newest line, while it is there.
     down: Rect,
+    /// What stood before the cursor when the user began to type.
+    prompt: Option<Prompt>,
+    compose: Option<Compose>,
+    /// Files of this server can be opened in the editor, and one that shall be. It is empty if the user has yet to choose.
+    pub files: bool,
+    pub open: Option<String>,
 }
 
 impl TermView {
     pub fn new() -> Self {
-        Self { zoom: None, pinch: 0.0, size: Size { cols: 80, rows: 24 }, wheel: 0.0, button: None, find: None, paste: None, options: None, focus: true, had_focus: false, rtl: true, align: false, selecting: false, moved: false, click: (0.0, Pos2::ZERO, 0), pull: 0.0, told: Point::default(), hint: 0.0, bar: Bar::default(), down: Rect::NOTHING }
+        Self { zoom: None, pinch: 0.0, size: Size { cols: 80, rows: 24 }, wheel: 0.0, button: None, find: None, paste: None, options: None, focus: true, had_focus: false, rtl: true, align: false, selecting: false, moved: false, click: (0.0, Pos2::ZERO, 0), pull: 0.0, told: Point::default(), hint: 0.0, bar: Bar::default(), down: Rect::NOTHING, prompt: None, compose: None, files: false, open: None }
+    }
+
+    /// Opens a text editor for what is typed and not sent yet.
+    pub fn compose(&mut self, s: &Shell) {
+        match &mut self.compose { Some(c) => c.focus(), None => self.compose = Some(Compose::new(s, self.prompt.as_ref())) }
+    }
+
+    /// The folder that the prompt names.
+    pub fn folder(&self, s: &Shell) -> Option<String> { compose::folder(&compose::line(&s.terminal.lock().expect("lock").term)) }
+
+    /// Remembers where the typed text begins. Enter ends it.
+    fn typing(&mut self, t: &Term<Replies>, bytes: &[u8]) {
+        if matches!(bytes, [b'\r' | b'\n' | 3 | 4]) { self.prompt = None } else if self.prompt.is_none() { self.prompt = Some(compose::prompt(t)) }
     }
 
     /// Opens the search bar, or goes back to it.
@@ -166,7 +185,7 @@ impl TermView {
             self.size = size;
             s.resize(size);
         }
-        if response.is_pointer_button_down_on() || std::mem::take(&mut self.focus) || theme::is_front(ui.ctx()) && ui.memory(|m| m.focused().is_none() && m.top_modal_layer().is_none()) {
+        if response.is_pointer_button_down_on() || std::mem::take(&mut self.focus) || self.compose.is_none() && theme::is_front(ui.ctx()) && ui.memory(|m| m.focused().is_none() && m.top_modal_layer().is_none()) {
             response.request_focus();
         }
         let focused = response.has_focus();
@@ -185,6 +204,16 @@ impl TermView {
         }
         self.scroll(ui, s, colors, rect, side);
         self.paste_dialog(ui, s);
+        if let Some(c) = &mut self.compose && let Some(done) = c.ui(ui, all, font_size.clamp(13.0, 22.0), s, self.prompt.as_ref()) {
+            if let Done::Send(bytes, run) = done {
+                // What is put back begins where the old text did.
+                if self.prompt.is_none() && !run { self.prompt = Some(compose::prompt(&s.terminal.lock().expect("lock").term)) }
+                if run { self.prompt = None }
+                Self::send(s, bytes);
+            }
+            (self.compose, self.focus) = (None, true);
+            ui.ctx().request_repaint();
+        }
     }
 
     /// The bar beside the text, and the way back to the newest line.
@@ -297,7 +326,7 @@ impl TermView {
                 yes = r.clicked();
             });
         });
-        if yes { Self::insert(s, text) }
+        if yes { let text = text.clone(); self.typing(&s.terminal.lock().expect("lock").term, text.as_bytes()); Self::insert(s, &text) }
         if yes || no || modal.should_close() { (self.paste, self.focus) = (None, true) }
     }
 
@@ -319,6 +348,14 @@ impl TermView {
                 t.term.selection = Some(sel);
             }
             if item(ui, icon::MAGNIFYING_GLASS, "Find…") { self.search() }
+            ui.separator();
+            if item(ui, icon::PENCIL_SIMPLE, "Edit what I am typing…") { self.compose(s) }
+            if self.files {
+                // Whoever selected a name probably means that file.
+                let name = selected.as_deref().map(str::trim).filter(|t| t.len() < 300 && !t.contains(['\n', '\r'])).map(|t| t.trim_matches(['\'', '"', ',', ';', ':', '(', ')']).to_owned()).filter(|t| !t.is_empty());
+                let label = name.as_ref().map_or("Edit a file…".into(), |n| format!("Edit {}", n.chars().take(22).collect::<String>()));
+                if item(ui, icon::FILE_TEXT, &label) { self.open = Some(name.unwrap_or_default()) }
+            }
             ui.separator();
             if item(ui, icon::BROOM, "Clear") { self.clear(s) }
             if cfg!(windows) && item(ui, icon::FLOPPY_DISK, "Save output…") {
@@ -361,6 +398,7 @@ impl TermView {
                 }
                 _ => continue,
             };
+            self.typing(&t.term, &bytes);
             drop(t);
             Self::send(s, bytes);
         }

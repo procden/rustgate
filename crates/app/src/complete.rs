@@ -13,7 +13,7 @@ impl Style {
     fn loose(self) -> bool { self.local && cfg!(windows) }
 
     /// Splits what is typed after the last separator: the folder, and the beginning of a name in it.
-    fn split(self, typed: &str) -> (&str, &str) { typed.split_at(typed.rfind(|c| self.is_end(c)).map_or(0, |i| i + 1)) }
+    pub fn split(self, typed: &str) -> (&str, &str) { typed.split_at(typed.rfind(|c| self.is_end(c)).map_or(0, |i| i + 1)) }
 
     fn is_root(self, p: &str) -> bool { p.starts_with('/') || self.loose() && (p.starts_with('\\') || p.as_bytes().get(1) == Some(&b':')) }
 

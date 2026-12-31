@@ -7,7 +7,7 @@ use egui_extras::{Column, TableBuilder};
 use rustgate_core::{Connection, model::FileSettings};
 use rustgate_proto::files::{Answer, Command, Entry, FilesSession, Job, JobState, Kind, MAX_EDIT, Policy, Unfinished, above, join, list::{local_name, mode_text}};
 
-use crate::{complete::{Complete, Style}, files, sidebar::item, theme::{self, icon}, transfers};
+use crate::{code::{self, Code}, complete::{Complete, Style}, files, sidebar::item, theme::{self, icon}, transfers};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Column_ { Name, Size, Modified, Mode }
@@ -55,11 +55,40 @@ pub struct Dragged { pub tab: u64, pub local: bool, names: Vec<String>, pub item
 /// What needs another session.
 pub enum Wish { Send(Vec<(String, bool)>), Take { from: u64, items: Vec<(String, bool)>, folder: String } }
 
-enum Wait { Home, KnowHome, Complete(String), List(String), Find, Change, Load(String), Check, Save }
+enum Wait { Home, KnowHome, Complete(String), List(String), Find, Change, Load(String), Check, Save, Look(String) }
 
 enum Dialog { NewFolder(bool, String), Rename(String, String), Delete(Vec<(String, bool)>), Mode(String, u32) }
 
-struct Editor { path: String, text: String, original: String, saving: bool, changed: bool, closing: bool, error: Option<String> }
+struct Editor {
+    path: String, code: Code,
+    /// The text as it was read or saved last, and exactly what was on the server.
+    original: String, there: Vec<u8>,
+    /// Lines end as on Windows.
+    windows: bool,
+    /// The file does not exist yet.
+    new: bool,
+    saving: bool, changed: bool, closing: bool, error: Option<String>,
+    /// What is being saved. The user can go on typing meanwhile.
+    sent: String,
+}
+
+impl Editor {
+    fn new(path: String, there: Vec<u8>) -> Option<Self> {
+        let raw = String::from_utf8(there.clone()).ok()?;
+        let windows = raw.contains("\r\n") && raw.replace("\r\n", "\n").replace('\n', "\r\n") == raw;
+        let original = if windows { raw.replace("\r\n", "\n") } else { raw };
+        // Programs and pictures are sometimes valid text by accident.
+        if original.contains('\0') { return None }
+        Some(Self { code: Code::new(original.clone(), code::lang(&path, &original)), path, original, there, windows, new: false, saving: false, changed: false, closing: false, error: None, sent: String::new() })
+    }
+
+    fn unsaved(&self) -> bool { self.new || self.code.text != self.original }
+
+    fn bytes_of(&self, text: &str) -> Vec<u8> { if self.windows { text.replace('\n', "\r\n").into_bytes() } else { text.as_bytes().to_vec() } }
+}
+
+/// Chooses a file by typing its path or clicking through the folders.
+struct Finder { typed: String, here: String, dir: Option<String>, list: Result<Vec<Entry>, String>, asked: Option<String>, at: usize, end: bool }
 
 pub struct Explorer {
     s: FilesSession,
@@ -72,6 +101,10 @@ pub struct Explorer {
     /// An open file dialog: where to put these files, or what to upload.
     asked: Option<(files::Dialog, Option<Vec<String>>)>,
     edit: Option<Editor>,
+    finder: Option<Finder>,
+    /// A file to open, and the folder it is in, once the home folder is known.
+    opening: Option<(String, Option<String>)>,
+    loading: bool,
     finished: HashSet<u64>,
     jobs_open: bool,
     all: bool,
@@ -203,7 +236,7 @@ impl Explorer {
         let start = c.files.remote_dir.trim().to_owned();
         let (mut waiting, mut remote) = (HashMap::new(), Pane::new(false, String::new()));
         if start.is_empty() { waiting.insert(s.send(Command::Home), Wait::Home); } else { remote.path.clone_from(&start); waiting.insert(s.send(Command::List(start.clone())), Wait::List(start)); waiting.insert(s.send(Command::Home), Wait::KnowHome); }
-        let mut me = Self { s, remote, local: None, waiting, listing: None, completing: None, dialog: None, asked: None, edit: None, finished: HashSet::new(), jobs_open: true, all: false, settings, said: vec![], wishes: vec![] };
+        let mut me = Self { s, remote, local: None, waiting, listing: None, completing: None, dialog: None, asked: None, edit: None, finder: None, opening: None, loading: false, finished: HashSet::new(), jobs_open: true, all: false, settings, said: vec![], wishes: vec![] };
         if both {
             let dir = if !c.files.local_dir.is_empty() { c.files.local_dir.clone() } else if !me.settings.local_dir.is_empty() { me.settings.local_dir.clone() } else { files::home().display().to_string() };
             me.local = Some(Pane::new(true, dir));
@@ -294,21 +327,26 @@ impl Explorer {
                     }
                 }
                 (Wait::Change, r) => { if let Err(e) = r { self.said.push((true, e)) } self.refresh(ctx, false) }
-                (Wait::Load(path), r) => match r {
-                    Ok(Answer::Content(b, _)) => match String::from_utf8(b) {
-                        Ok(text) => self.edit = Some(Editor { path, original: text.clone(), text, saving: false, changed: false, closing: false, error: None }),
-                        Err(_) => self.said.push((true, "This is not a text file. Download it to open it with another program".into())),
+                (Wait::Load(path), r) => { self.loading = false; match r {
+                    Ok(Answer::Content(b, _)) => match Editor::new(path, b) {
+                        Some(e) => (self.edit, self.finder) = (Some(e), None),
+                        None => self.said.push((true, "This is not a text file. Download it to open it with another program".into())),
                     },
                     Err(e) => self.said.push((true, format!("Could not open the file: {e}"))),
                     Ok(_) => {}
+                } }
+                (Wait::Look(dir), r) => if let Some(f) = &mut self.finder && f.asked.as_ref() == Some(&dir) {
+                    f.asked = None;
+                    f.list = match r { Ok(Answer::Entries(e)) => Ok(e), Err(e) => Err(e), Ok(_) => Ok(vec![]) };
+                    (f.dir, f.at) = (Some(dir), 0);
                 },
                 (Wait::Check, r) => if let Some(e) = &mut self.edit {
                     // Someone else may have changed the file since it was opened.
-                    if matches!(r, Ok(Answer::Content(b, _)) if b != e.original.as_bytes()) { (e.saving, e.changed) = (false, true) } else { self.save() }
+                    if matches!(r, Ok(Answer::Content(b, _)) if b != e.there) { (e.saving, e.changed) = (false, true) } else { self.save() }
                 },
                 (Wait::Save, r) => if let Some(e) = &mut self.edit {
                     e.saving = false;
-                    match r { Ok(_) => { e.original.clone_from(&e.text); e.error = None; if e.closing { self.edit = None } self.said.push((false, "Saved".into())); self.refresh(ctx, false) } Err(m) => e.error = Some(m) }
+                    match r { Ok(_) => { e.original = std::mem::take(&mut e.sent); e.there = e.bytes_of(&e.original); (e.error, e.new) = (None, false); if e.closing { self.edit = None } self.said.push((false, "Saved".into())); self.refresh(ctx, false) } Err(m) => e.error = Some(m) }
                 },
                 _ => {}
             }
@@ -334,7 +372,8 @@ impl Explorer {
     fn save(&mut self) {
         let Some(e) = &mut self.edit else { return };
         (e.saving, e.changed) = (true, false);
-        let c = Command::Write(e.path.clone(), e.text.clone().into_bytes());
+        e.sent.clone_from(&e.code.text);
+        let c = Command::Write(e.path.clone(), e.bytes_of(&e.sent));
         self.send(c, Wait::Save);
     }
 
@@ -374,7 +413,7 @@ impl Explorer {
             Do::Bring(d) => if d.local { let paths: Vec<PathBuf> = d.items.iter().map(|i| PathBuf::from(&i.0)).collect(); self.upload(&paths) }
                 else { let folder = p.path.clone(); self.wishes.push(Wish::Take { from: d.tab, items: d.items.clone(), folder }) },
             Do::Choose => self.asked = Some((files::Dialog::open(ctx, files::Ask::Files(&[])), None)),
-            Do::Edit(n) => { let path = p.full(&n); self.send(Command::Read(path.clone()), Wait::Load(path)) }
+            Do::Edit(n) => { let path = p.full(&n); self.load(path) }
             Do::NewFolder => self.dialog = Some(Dialog::NewFolder(local, String::new())),
             Do::Rename(n) => self.dialog = Some(Dialog::Rename(p.full(&n), n.rsplit('/').next().unwrap_or(&n).to_owned())),
             Do::Delete => {
@@ -411,7 +450,7 @@ impl Explorer {
             match names { None => self.upload(&found), Some(names) => if let Some(dir) = found.into_iter().next() { self.copy(false, names, Some(dir)) } }
         }
         self.dialogs(&ctx);
-        self.editor(&ctx);
+        self.editors(&ctx, tab);
         if let Some(j) = jobs.iter().find(|j| matches!(j.state, JobState::Conflict(_))) {
             match conflict(&ctx, j, if j.upload { "on the server" } else { "on this computer" }, &mut self.all) { Some(Some(p)) => self.s.decide(j.id, p, self.all), Some(None) => self.s.cancel(j.id), None => {} }
         }
@@ -505,36 +544,141 @@ impl Explorer {
         } else if no || modal.should_close() { self.dialog = None }
     }
 
-    fn editor(&mut self, ctx: &egui::Context) {
+    fn load(&mut self, path: String) { self.loading = true; self.send(Command::Read(path.clone()), Wait::Load(path)) }
+
+    /// Opens a file by its path, or lets the user choose one if that is empty. Other paths begin in `here`.
+    pub fn edit_file(&mut self, path: String, here: Option<String>) { if self.edit.is_none() { self.opening = Some((path, here)) } }
+
+    pub fn is_editing(&self) -> bool { self.edit.is_some() || self.finder.is_some() || self.opening.is_some() || self.loading }
+
+    /// The text editor, also while the files are not on screen.
+    pub fn editors(&mut self, ctx: &egui::Context, tab: u64) {
+        self.receive(ctx);
+        if !self.remote.home.is_empty() && let Some((path, here)) = self.opening.take() {
+            let home = self.remote.home.clone();
+            let here = here.map_or(home.clone(), |h| REMOTE.full(&h, &home, &home));
+            if path.is_empty() { self.finder = Some(Finder { typed: format!("{}/", here.trim_end_matches('/')), here, dir: None, list: Ok(vec![]), asked: None, at: 0, end: true }) } else { self.load(REMOTE.full(&path, &here, &home)) }
+        }
+        let was = self.is_editing();
+        self.finder_ui(ctx, tab);
+        self.editor(ctx, tab);
+        // The keyboard goes back to where it was, before the next key.
+        if was && !self.is_editing() { ctx.request_repaint() }
+    }
+
+    fn finder_ui(&mut self, ctx: &egui::Context, tab: u64) {
+        let Some(f) = &mut self.finder else { return };
+        let home = self.remote.home.clone();
+        let dir = REMOTE.full(REMOTE.split(&f.typed).0, &f.here, &home);
+        let ask = (f.dir.as_ref() != Some(&dir) && f.asked.as_ref() != Some(&dir)).then(|| dir.clone());
+        if ask.is_some() { f.asked.clone_from(&ask) }
+        let part = REMOTE.split(&f.typed).1.to_lowercase();
+        let known = f.dir.as_ref() == Some(&dir);
+        let mut rows: Vec<Entry> = if known { f.list.iter().flatten().filter(|e| (part.starts_with('.') || !e.name.starts_with('.')) && e.name.to_lowercase().contains(&part)).cloned().collect() } else { vec![] };
+        // What begins like the typed text comes first.
+        rows.sort_by(|a, b| (!a.name.to_lowercase().starts_with(&part)).cmp(&!b.name.to_lowercase().starts_with(&part)).then((a.kind != Kind::Folder).cmp(&(b.kind != Kind::Folder))).then_with(|| natural(&a.name, &b.name)));
+        let exact = rows.iter().any(|e| e.name.to_lowercase() == part);
+        f.at = f.at.min(rows.len().saturating_sub(1));
+        let (mut chosen, mut create, mut close) = (None, false, false);
+        let modal = theme::modal(ctx, &format!("find file {tab}")).show(ctx, |ui| {
+            ui.set_width(620.0_f32.min(ctx.content_rect().width() - 60.0));
+            ui.horizontal(|ui| {
+                ui.heading("Edit a file");
+                if self.loading || f.asked.is_some() { ui.spinner(); }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| close = theme::icon_button(ui, icon::X, "Close (Esc)").clicked());
+            });
+            let id = ui.scope_id().with("path");
+            let key = |k| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
+            let (up, down, tab, enter) = (key(Key::ArrowUp), key(Key::ArrowDown), key(Key::Tab), key(Key::Enter));
+            if up { f.at = f.at.saturating_sub(1) }
+            if down && f.at + 1 < rows.len() { f.at += 1 }
+            if tab && let Some(e) = rows.get(f.at) { f.typed = format!("{}{}{}", REMOTE.split(&f.typed).0, e.name, if e.kind == Kind::File { "" } else { "/" }); f.end = true }
+            if enter { match rows.get(f.at) { Some(e) if !part.is_empty() || down || up || f.at > 0 => chosen = Some(e.clone()), None if known && f.list.is_ok() && !part.is_empty() => create = true, _ => {} } }
+            let r = ui.add(TextEdit::singleline(&mut f.typed).id(id).lock_focus(true).hint_text("Path of the file").desired_width(f32::INFINITY));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Path of the file"));
+            if r.changed() { f.at = 0 }
+            if !r.has_focus() { r.request_focus() }
+            if std::mem::take(&mut f.end) {
+                let mut s = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+                s.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(f.typed.chars().count()))));
+                s.store(ui.ctx(), id);
+                ui.ctx().request_repaint();
+            }
+            ui.add_space(4.0);
+            let height = (ctx.content_rect().height() * 0.5).clamp(140.0, 380.0);
+            egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).auto_shrink(false).show(ui, |ui| {
+                if let (true, Err(e)) = (known, &f.list) { theme::notice(ui, theme::warn(ui), icon::WARNING, &format!("This folder cannot be shown: {e}")) }
+                for (i, e) in rows.iter().take(300).enumerate() {
+                    let r = theme::Row { icon: glyph(e), text: &e.name, detail: &if e.kind == Kind::File { theme::bytes(e.size) } else { String::new() }, selected: i == f.at, ..Default::default() }.show(ui);
+                    if (up || down) && i == f.at { r.scroll_to_me(None) }
+                    if r.clicked() { chosen = Some(e.clone()) }
+                }
+                if known && f.list.is_ok() && !part.is_empty() && !exact { ui.add_space(4.0); create |= ui.button(format!("{}  Create {}", icon::PLUS, REMOTE.split(&f.typed).1)).clicked() }
+                if known && f.list.is_ok() && rows.is_empty() && part.is_empty() { ui.weak("This folder is empty."); }
+            });
+            ui.label(RichText::new("Type a part of the name    Tab completes    Enter opens    Esc closes").size(12.0).weak());
+        });
+        close |= modal.should_close();
+        let mut load = None;
+        if let Some(e) = chosen {
+            let path = join(&dir, &e.name);
+            // A link can lead to either; only opening it tells.
+            let folder = e.kind == Kind::Folder || e.kind == Kind::Link && e.size == 0;
+            if folder { (f.typed, f.end, f.at) = (format!("{path}/"), true, 0) } else { load = Some(path) }
+        } else if create {
+            let path = join(&dir, REMOTE.split(&f.typed).1);
+            if let Some(mut e) = Editor::new(path, vec![]) { e.new = true; (self.edit, self.finder) = (Some(e), None) }
+        } else if close { self.finder = None }
+        if let Some(d) = ask { self.send(Command::List(d.clone()), Wait::Look(d)) }
+        if let Some(p) = load && !self.loading { self.load(p) }
+    }
+
+    fn editor(&mut self, ctx: &egui::Context, tab: u64) {
         let Some(e) = &mut self.edit else { return };
         let (mut save, mut close, mut over) = (false, false, false);
-        let modal = theme::modal(ctx, "edit file").show(ctx, |ui| {
-            let size = ctx.content_rect().size() * 0.86;
-            ui.set_width(size.x.min(1100.0));
+        let modal = theme::modal(ctx, &format!("edit file {tab}")).show(ctx, |ui| {
+            let size = ctx.content_rect().size();
+            let (width, height) = ((size.x - 90.0).clamp(300.0, 1300.0), (size.y - 90.0).max(240.0));
+            ui.set_width(width);
+            let top = ui.cursor().top();
             ui.horizontal(|ui| {
                 ui.label(RichText::new(icon::FILE_TEXT).size(19.0));
-                ui.add(egui::Label::new(RichText::new(&e.path).size(16.0).strong()).truncate());
-                if e.text != e.original { theme::chip(ui, "Not saved", theme::warn(ui)) }
+                let (dir, name) = e.path.rsplit_once('/').unwrap_or(("", &e.path));
+                ui.label(theme::name(name, 16.0, Some(ui.visuals().strong_text_color())));
+                if e.new { theme::chip(ui, "New file", theme::ACCENT) } else if e.unsaved() { theme::chip(ui, "Not saved", theme::warn(ui)) }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    close = theme::icon_button(ui, icon::X, "Close (Esc)").clicked();
+                    ui.separator();
+                    if theme::toggle(ui, e.code.wrap, icon::TEXT_ALIGN_LEFT, "Wrap", "Break long lines, so that all of them is visible").clicked() { e.code.wrap = !e.code.wrap }
+                    if theme::icon_button(ui, icon::MAGNIFYING_GLASS, "Find and replace (Ctrl+F, Ctrl+H)").clicked() { e.code.search(false) }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(RichText::new(dir).weak()).truncate()));
+                });
             });
-            egui::ScrollArea::both().max_height(size.y - 120.0).min_scrolled_height(size.y - 120.0).auto_shrink(false).show(ui, |ui| {
-                ui.add(TextEdit::multiline(&mut e.text).code_editor().desired_width(f32::INFINITY).desired_rows(20));
-            });
-            if let Some(m) = &e.error { theme::notice(ui, theme::danger(ui), icon::WARNING_CIRCLE, m) }
+            ui.add_space(2.0);
+            let id = ui.scope_id().with("text");
+            let notes = [e.error.is_some(), e.changed, e.closing && !e.saving].iter().filter(|n| **n).count() as f32 * 30.0;
+            e.code.ui(ui, id, 14.0, height - (ui.cursor().top() - top) - 44.0 - notes);
+            if let Some(m) = &e.error { theme::notice(ui, theme::danger(ui), icon::WARNING_CIRCLE, &format!("Not saved: {m}")) }
             if e.changed { theme::notice(ui, theme::warn(ui), icon::WARNING, "The file was changed on the server since you opened it.") }
             if e.closing && !e.saving { theme::notice(ui, theme::warn(ui), icon::WARNING, "Your changes are not saved.") }
             ui.horizontal(|ui| {
                 if e.changed { over = ui.add(theme::destructive("Replace it with mine")).clicked() }
-                else { save = ui.add_enabled(!e.saving && e.text != e.original, theme::primary(if e.closing { "Save and close" } else { "Save" })).on_hover_text("Ctrl+S").clicked() }
-                close = ui.button(if e.closing || e.changed { "Discard my changes" } else { "Close" }).clicked();
+                else { save = ui.add_enabled(!e.saving && e.unsaved(), theme::primary(if e.closing { "Save and close" } else { "Save" })).on_hover_text("Ctrl+S").clicked() }
+                close |= ui.button(if e.closing || e.changed { "Discard my changes" } else { "Close" }).clicked();
+                if (e.closing || e.changed) && ui.button("Go on editing").clicked() { (e.closing, e.changed, e.code.focus) = (false, false, true) }
                 if e.saving { ui.spinner(); }
+                if width > 760.0 { ui.with_layout(Layout::right_to_left(Align::Center), code::help); }
             });
-            save |= !e.saving && e.text != e.original && !e.changed && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::S));
+            save |= !e.saving && e.unsaved() && !e.changed && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::S));
         });
-        if close && (e.closing || e.changed || e.text == e.original) { self.edit = None; return }
-        if close || modal.should_close() && !e.saving { if e.text == e.original { self.edit = None; return } e.closing = true }
-        if over { self.save() } else if save { e.saving = true; let p = e.path.clone(); self.send(Command::Read(p), Wait::Check) }
+        if close && (e.closing || e.changed || !e.unsaved()) { self.edit = None; return }
+        if close || modal.should_close() && !e.saving { if !e.unsaved() { self.edit = None; return } e.closing = true }
+        if over { self.save() } else if save { (e.saving, e.error) = (true, None); let p = e.path.clone(); self.send(Command::Read(p), Wait::Check) }
     }
 }
+
+/// Paths of a server.
+const REMOTE: Style = Style { local: false };
 
 /// Asks what to do about an existing file. Returns the answer once given; `None` in it cancels the copy.
 pub fn conflict(ctx: &egui::Context, j: &Job, place: &str, all: &mut bool) -> Option<Option<Policy>> {

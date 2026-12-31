@@ -140,6 +140,49 @@ pub fn parts(text: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// Whether a line of text runs from right to left as a whole.
+pub fn is_from_right(line: &str) -> bool {
+    let cells: Vec<Cell> = line.trim_start().chars().map(|ch| Cell { ch, marks: vec![] }).collect();
+    cells.iter().any(|c| is_rtl(c.ch)) && runs_from_right(&cells, false)
+}
+
+/// The pieces of a row in a text field from left to right: which letters of the row they are, and whether they run from right to left.
+///
+/// The direction depends on the whole line. Letters that are joined stay together, all others stand alone or follow each other.
+pub fn visual(line: &str, row: &str) -> Vec<(Range<usize>, bool)> {
+    let cells = |s: &str| {
+        let (mut cells, mut at): (Vec<Cell>, Vec<usize>) = (vec![], vec![]);
+        for (i, ch) in s.chars().enumerate() {
+            match cells.last_mut() {
+                Some(c) if is_control(ch) || matches!(ch, '\u{200B}'..='\u{200D}') || bidi_class(ch) == BidiClass::NSM => c.marks.push(ch),
+                _ => { at.push(i); cells.push(Cell { ch: if ch.is_control() { ' ' } else { ch }, marks: vec![] }) }
+            }
+        }
+        at.push(s.chars().count());
+        (cells, at)
+    };
+    let (text, at) = cells(row);
+    let n = text.len();
+    if n == 0 { return vec![] }
+    let mut rows = [Order { cell: (0..n).collect(), column: vec![], rtl: vec![false; n], pieces: vec![], alone: true }];
+    piece(&text, 0..n, n, is_from_right(line), &mut rows);
+    let [order] = rows;
+    // The last cell of the piece before, and whether more can join it.
+    let mut out: Vec<(Range<usize>, bool)> = vec![];
+    let mut open: Option<(usize, bool)> = None;
+    for i in order.cell {
+        let (rtl, letter) = (order.rtl[i], is_rtl(text[i].ch));
+        let joins = rtl == letter;
+        match (open, out.last_mut()) {
+            (Some((last, true)), Some(p)) if joins && rtl && i + 1 == last => p.0.start = at[i],
+            (Some((last, false)), Some(p)) if joins && !rtl && i == last + 1 => p.0.end = at[i + 1],
+            _ => out.push((at[i]..at[i + 1], rtl)),
+        }
+        open = joins.then_some((i, rtl));
+    }
+    out
+}
+
 /// Whether a piece of text runs from right to left as a whole.
 fn runs_from_right(text: &[Cell], goes_on: bool) -> bool {
     let first = text[0].ch;
@@ -246,6 +289,17 @@ mod tests {
     }
 
     fn shown(s: &str) -> String { rows(s, 60, None, false).0[0].trim_end().into() }
+
+    #[test]
+    fn pieces_of_a_text_field() {
+        let v = |s: &str| visual(s, s).into_iter().map(|(r, rtl)| (s.chars().skip(r.start).take(r.len()).collect::<String>(), rtl)).collect::<Vec<_>>();
+        let p = |s: &str, rtl| (s.to_owned(), rtl);
+        assert_eq!(v("echo سلام دنیا ok"), [p("echo ", false), p("دنیا", true), p(" ", true), p("سلام", true), p(" ok", false)]);
+        assert_eq!(v("می\u{200c}شود"), [p("می\u{200c}شود", true)]);
+        // A Persian sentence begins at the right.
+        assert_eq!(v("فایل config را ببین").first(), Some(&p("ببین", true)));
+        assert_eq!(v(""), []);
+    }
 
     #[test]
     fn rows_are_put_in_reading_order() {

@@ -38,6 +38,8 @@ RustGate asks GitHub once a day whether there is a new version, and shows **Upda
 - **Search everything:** press `/`, or Ctrl+Shift+K inside a session.
 - **Side by side:** drag a tab to an edge of the session, or use the split button at the top right.
 - **Own window:** drag a tab to the middle, or press Ctrl+Shift+D. The same key puts it back.
+- **Edit before sending:** press Ctrl+Shift+E while you type in a terminal, or choose **Edit** above it. What you have typed opens in a text field. Ctrl+Enter sends it, **Put back** leaves it in the terminal, and Esc cancels.
+- **Edit files:** choose **Edit**, **A file on this server…** and type a part of the name, or right-click a selected name in the terminal. Ctrl+S saves. If somebody else changed the file meanwhile, RustGate asks first.
 - **Full screen:** double-click a tab, or press Ctrl+Alt+Enter. Move the pointer to the top edge to see the bar.
 - **The same server again:** **Tools**, **Duplicate**, or **Open in a new tab** in the list.
 - **Resolution, zoom, font, colours, encoding:** the **Display** menu above the session. It is remembered for each connection.

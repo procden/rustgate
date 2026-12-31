@@ -69,7 +69,7 @@ impl Tab {
 
     /// Starts to write files into a folder of the server; an empty one means the folder on screen. Returns that folder, or `None` while it is not known.
     pub fn store(&mut self, files: &[(PathBuf, String)], folder: &str, again: bool, look: &Look) -> Result<Option<String>, String> {
-        if let Some(Session::Ssh(x)) = &mut self.session && x.files.is_none() { x.files_on = true; x.open(&self.c, look) }
+        if let Some(Session::Ssh(x)) = &mut self.session { x.editing = false; if x.files.is_none() { x.files_on = true; x.open(&self.c, look) } }
         let f = self.explorer_for_copies().ok_or("this session has no files")?;
         let folder = if folder.trim().is_empty() { match f.folder() { Some(p) => p.to_owned(), None => return Ok(None) } } else { folder.trim().to_owned() };
         for (from, name) in files { f.copy_for(true, from.display().to_string(), join(&folder, name), again.then_some(Policy::Resume)) }

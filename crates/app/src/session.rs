@@ -28,7 +28,7 @@ pub struct Look {
 }
 
 /// Terminal and files over one SSH connection.
-struct Ssh { s: SshSession, terminal: Option<(Console, TermView)>, files: Option<Box<Explorer>>, terminal_on: bool, files_on: bool }
+struct Ssh { s: SshSession, terminal: Option<(Console, TermView)>, files: Option<Box<Explorer>>, terminal_on: bool, files_on: bool, /** The files are only there for the editor. */ editing: bool }
 
 enum Session {
     Ssh(Box<Ssh>),
@@ -172,7 +172,7 @@ impl Tab {
             Protocol::Ssh | Protocol::Sftp => {
                 let files = c.protocol == Protocol::Sftp;
                 let s = SshSession::open(rt, c, trust, events);
-                let mut x = Ssh { s, terminal: None, files: None, terminal_on: !files, files_on: files };
+                let mut x = Ssh { s, terminal: None, files: None, terminal_on: !files, files_on: files, editing: false };
                 // The files come back too if they were being copied.
                 if !self.left.is_empty() { x.files_on = true }
                 x.open(&self.c, look);
@@ -330,8 +330,14 @@ impl Tab {
         }
     }
 
+    pub fn compose(&mut self) { if let Some((s, v)) = self.terminal() { v.compose(s) } }
+
+    /// Lets the user choose a file to edit.
+    pub fn edit_file(&mut self) { if let Some((_, v)) = self.terminal() && v.files { v.open = Some(String::new()) } }
+
     pub fn toggle_files(&mut self, look: &Look) {
         let Some(Session::Ssh(x)) = &mut self.session else { return };
+        x.editing = false;
         x.files_on = !x.files_on || !x.terminal_on;
         x.open(&self.c, look);
         if let Some((_, v)) = &mut x.terminal { v.focus() }
@@ -344,6 +350,7 @@ impl Tab {
         if !self.c.protocol.is_screen() {
             full |= hit(egui::KeyboardShortcut::new(Modifiers::NONE, Key::F11));
             if hit(egui::KeyboardShortcut::new(Modifiers::CTRL | Modifiers::SHIFT, Key::F)) && let Some((_, v)) = self.terminal() { v.search() }
+            if ui.memory(|m| m.top_modal_layer().is_none()) && hit(egui::KeyboardShortcut::new(Modifiers::CTRL | Modifiers::SHIFT, Key::E)) && let Some((s, v)) = self.terminal() { v.compose(s) }
         }
         if full { self.out.push(Request::FullScreen(!place.full)) }
     }
@@ -457,6 +464,14 @@ impl Tab {
             if !matches!(self.state, State::Connected) { return }
             ui.separator();
             if self.terminal().is_some() && theme::icon_button(ui, icon::MAGNIFYING_GLASS, "Find in the terminal (Ctrl+Shift+F)").clicked() && let Some((_, v)) = self.terminal() { v.search() }
+            if self.terminal().is_some() && !narrow {
+                let files = matches!(self.session, Some(Session::Ssh(..)));
+                ui.menu_button(RichText::new(format!("{}  Edit", icon::PENCIL_SIMPLE)), |ui| {
+                    ui.set_width(270.0);
+                    if item(ui, icon::TERMINAL_WINDOW, "What I am typing   (Ctrl+Shift+E)") { self.compose() }
+                    if files && item(ui, icon::FILE_TEXT, "A file on this server…") { self.edit_file() }
+                }).response.on_hover_text("Edit a command before it is sent, or a file, in a text editor");
+            }
             self.send_menu(ui, look, narrow);
             self.tools_menu(ui, look, narrow);
             self.display_menu(ui, look, place, narrow);
@@ -467,6 +482,7 @@ impl Tab {
                     let (on, g, t, help) = if ftp { (x.terminal_on, icon::TERMINAL_WINDOW, "Terminal", "Show or hide a terminal on this server") } else { (x.files_on, icon::FOLDERS, "Files", "Show or hide the files of this server (SFTP)") };
                     if theme::toggle(ui, on, g, if narrow { "" } else { t }, help).clicked() {
                         if ftp { x.terminal_on = !on } else { x.files_on = !on }
+                        x.editing = false;
                         x.open(&self.c, look);
                         if let Some((_, v)) = &mut x.terminal { v.focus() }
                     }
@@ -612,12 +628,30 @@ impl Ssh {
     /// Starts whatever is switched on and not running yet.
     fn open(&mut self, c: &Connection, look: &Look) {
         if self.terminal_on && self.terminal.is_none() { self.terminal = Some((self.s.shell(SIZE), TermView::new())) }
-        if self.files_on && self.files.is_none() { self.files = Some(Box::new(Explorer::new(self.s.files(options(&look.files)), c, look.files.clone(), c.protocol == Protocol::Sftp))) }
+        if (self.files_on || self.editing) && self.files.is_none() { self.files = Some(Box::new(Explorer::new(self.s.files(options(&look.files)), c, look.files.clone(), c.protocol == Protocol::Sftp))) }
     }
 
     fn ui(&mut self, ui: &mut Ui, tab: u64, c: &Connection, look: &Look) {
         let size = ui.available_size();
         let ssh = c.protocol == Protocol::Ssh;
+        // A file from the terminal, with the folder of its prompt to start from.
+        if let Some((t, v)) = &mut self.terminal {
+            v.files = true;
+            if let Some(path) = v.open.take() {
+                let here = v.folder(&t.shell);
+                self.editing |= !self.files_on && self.files.is_none();
+                self.open(c, look);
+                if let Some(f) = &mut self.files { f.edit_file(path, here) }
+            }
+        }
+        if !self.files_on && let Some(f) = &mut self.files {
+            f.editors(ui.ctx(), tab);
+            if self.editing && !f.is_editing() && f.copying() == 0 {
+                (self.files, self.editing) = (None, false);
+                if let Some((_, v)) = &mut self.terminal { v.focus() }
+                ui.ctx().request_repaint();
+            }
+        }
         if self.files_on && let Some(f) = &mut self.files {
             if !self.terminal_on { return f.ui(ui, tab, &c.host, &look.files) }
             if ssh {

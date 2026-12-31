@@ -6,9 +6,12 @@
 - A setup for Windows. It installs RustGate for one user, without an administrator, with an entry in the start menu, and can remove it again.
 - RustGate updates itself: it looks for a new version once a day, shows what is new, and downloads, checks and installs it when you say so. **Settings**, **About and updates** can turn off the looking.
 - Files between SSH, SFTP and remote desktops go straight from one server to the other. They no longer pass through this computer, and the copy goes on when RustGate is closed. If the servers do not reach each other, the files go through this computer as before. **Send to…** offers both ways for each copy, and **Settings**, **Files** has the one it starts with.
+- **Edit what you are typing** in a terminal (Ctrl+Shift+E): the command, or the message to a program, opens in a text field where you can click, select, copy and undo. Then send it, or put it back without sending.
+- A text editor for files on a server: line numbers, colours, find and replace, go to a line, and right order of Persian text. **Edit**, **A file on this server…** opens one from the terminal by typing a part of its name; it also creates new files.
 - Terminals have a scroll bar. It marks where a search found something; a click on a mark goes there. A button leads back to the newest line.
 
 ### Changed
+- The tab in use is tinted and framed, and is easy to find among many.
 - For Windows there is now the setup instead of a single program. It finds the vault you already have.
 - The program is larger, because it contains the helper that runs on the servers during such a copy.
 
