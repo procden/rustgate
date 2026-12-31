@@ -2,7 +2,6 @@
 param([Parameter(Mandatory)][string]$Test, [Parameter(Mandatory)][string]$Helper, [string]$Out = "report")
 $ErrorActionPreference = "Stop"
 $password = "Rg-" + [Guid]::NewGuid().ToString("N") + "!"
-Write-Output "::add-mask::$password"
 function Set-Value($path, $name, $value) { if (-not (Test-Path $path)) { New-Item -Force $path | Out-Null }; Set-ItemProperty $path $name $value -Type DWord }
 Set-Value "HKLM:\System\CurrentControlSet\Control\Terminal Server" fDenyTSConnections 0
 # No questions at the first sign-in, and no Server Manager in front.
@@ -28,4 +27,5 @@ $env:RUSTGATE_PICTURES = (Resolve-Path $Out).Path
 & $Test --ignored --nocapture --test-threads 1
 $code = $LASTEXITCODE
 Get-ChildItem -Recurse C:\rgtest | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 200
+Get-ChildItem -Recurse -Force C:\Users\rg*\AppData\Local\RustGate -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 200
 exit $code

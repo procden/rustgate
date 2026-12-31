@@ -191,8 +191,10 @@ fn nla_login_after_trust_draws_and_takes_input() {
     drop(s);
 
     let (events, rx) = Events::new(|| {});
-    let mut s = RdpSession::open(rt.handle(), &c, trust.clone(), (640, 480), false, events).unwrap();
+    let mut s = RdpSession::open(rt.handle(), &c, trust.clone(), (640, 480), true, events).unwrap();
     connected(&rx);
+    // Although nothing is shared yet, a direct copy can share its folder later.
+    assert!(s.desk.as_ref().unwrap().available());
     wait("pixels", || {
         let f = s.screen.lock().unwrap();
         f.size() == (640, 480) && { let p = f.crop(Area { x: 96, y: 32, w: 1, h: 1 }); p[0] > 240 && p[1] < 15 && p[2] < 15 }

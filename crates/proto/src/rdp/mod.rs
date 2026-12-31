@@ -54,7 +54,7 @@ impl RdpSession {
             None => None,
         };
         let at = match &relay { Some(l) => ("127.0.0.1", l.local_addr()?.port()), None => (c.host.as_str(), c.port) };
-        let config = config(c, at, size, callback)?;
+        let config = config(c, at, size, direct, callback)?;
         let (tx, mut rx) = output_channel(64);
         let client = RdpClient::new(config, tx).with_desktop_updates().with_auto_reconnect(5);
         let input = client.input_sender();
@@ -210,7 +210,7 @@ async fn pass_on(l: tokio::net::TcpListener, d: Dialer, host: String, port: u16,
     }
 }
 
-fn config(c: &Connection, at: (&str, u16), size: (u16, u16), callback: ironrdp_tls::CertificateValidationCallback) -> anyhow::Result<Config> {
+fn config(c: &Connection, at: (&str, u16), size: (u16, u16), direct: bool, callback: ironrdp_tls::CertificateValidationCallback) -> anyhow::Result<Config> {
     use ironrdp_pdu::rdp::{capability_sets::MajorPlatformType, client_info::PerformanceFlags};
     let (w, h) = clamp(size.0, size.1);
     let mut b = ConfigBuilder::new()
@@ -228,7 +228,8 @@ fn config(c: &Connection, at: (&str, u16), size: (u16, u16), callback: ironrdp_t
         .with_certificate_validation_callback(callback)
         .with_credssp(true)
         .with_autologon(true)
-        .with_rdpdr(!c.rdp.folders.is_empty())
+        // Decided at sign-in: without it, no folder can be shared later for a direct copy either.
+        .with_rdpdr(direct || !c.rdp.folders.is_empty())
         .with_administrative_session(c.rdp.admin_session)
         .with_clipboard(if c.rdp.clipboard && (cfg!(windows) || c.rdp.clipboard_files) { ClipboardType::Enable } else { ClipboardType::Disable });
     let scale = c.rdp.scale.clamp(100, 500);

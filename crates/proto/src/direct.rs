@@ -160,6 +160,7 @@ impl Side {
             }
             End::Desktop(f) => {
                 let desk = f().context("the remote desktop is not connected")?;
+                ensure!(desk.available(), "folders cannot be shared with that remote desktop");
                 let program = helpers(Machine::Windows).context("this build of RustGate has no helper for Windows")?;
                 let dir = desk.dir().join(&self.id);
                 std::fs::create_dir(&dir)?;
@@ -288,8 +289,9 @@ impl Work {
             for s in [&a, &b].into_iter().flatten() {
                 match &s.phase { Phase::Failed(w) => return Ok(Seen::Over(Step::Failed(w.clone()))), Phase::Stopped => return Ok(Seen::Over(Step::Stopped)), _ => {} }
             }
-            if let (Some(a), Some(b)) = (&a, &b) {
-                if a.phase == Phase::Ready && b.phase == Phase::Ready && !a.name.is_empty() && !b.folder.is_empty() { self.show.with(|v| (v.status.name, v.status.folder) = (a.name.clone(), b.folder.clone())); return Ok(Seen::Go) }
+            if let (Some(a), Some(b)) = (&a, &b) && a.phase == Phase::Ready && b.phase == Phase::Ready && !a.name.is_empty() && !b.folder.is_empty() {
+                self.show.with(|v| (v.status.name, v.status.folder) = (a.name.clone(), b.folder.clone()));
+                return Ok(Seen::Go)
             }
             let asks = b.as_ref().is_some_and(|b| b.phase == Phase::Asking);
             self.show.with(|v| v.step = if asks { Step::Choose } else { Step::Prepare });

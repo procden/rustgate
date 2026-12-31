@@ -72,13 +72,22 @@ fn from_desktop_to_desktop() {
     let (one, two) = (Arc::new(Mutex::new(one)), Arc::new(Mutex::new(two)));
     let helper = std::fs::read(std::env::var_os("RUSTGATE_HELPER").unwrap()).unwrap();
     let d = Direct::start(rt.handle(), Plan { from: end(&one), to: end(&two), source: Source::Clipboard, folder: Folder::Ask, relay: false, helpers: Arc::new(move |m| (m == Machine::Windows).then(|| helper.clone())) }, || {});
-    let (start, mut chosen, mut last) = (Instant::now(), false, None);
+    let (start, mut chosen, mut looked, mut last) = (Instant::now(), false, false, None);
     let v = loop {
         common::pump();
         std::thread::sleep(Duration::from_millis(50));
         let v = d.view();
         if last.as_ref() != Some(&v.step) { println!("{:>3} s: {:?}", start.elapsed().as_secs(), v.step); last = Some(v.step.clone()) }
         if v.step.over() { break v }
+        // What the desktop sees of the folder, in case nothing comes of it.
+        if v.step == Step::Prepare && !looked && start.elapsed() > Duration::from_secs(14) {
+            looked = true;
+            let o = one.lock().unwrap();
+            picture(&o, "3-waits");
+            run(&rt, &o, r"cmd /c (net use & dir /s \\tsclient\RustGate) > C:\rgtest\look.txt 2>&1");
+            rest(&o, 3);
+            println!("{}", String::from_utf8_lossy(&std::fs::read(r"C:\rgtest\look.txt").unwrap_or_default()));
+        }
         if v.step == Step::Choose && !chosen {
             chosen = true;
             let mut t = two.lock().unwrap();

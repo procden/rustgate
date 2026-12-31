@@ -62,11 +62,13 @@ impl Part {
 fn attend(dir: PathBuf, turn: String, until: i64, s: Shared, stop: Arc<Notify>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut last = Status::default();
-        for n in 0u64.. {
+        let mut n = 0u64;
+        loop {
             let st = s.with(|s| { s.beat = n / 8; s.clone() });
             if n == 0 || st != last { let _ = write(&dir, file::STATUS, &st); last = st }
             let other = std::fs::read_to_string(dir.join(TURN)).is_ok_and(|t| !t.is_empty() && t != turn);
             if dir.join(file::STOP).exists() || other || now() > until { stop.notify_one() }
+            n += 1;
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
     })

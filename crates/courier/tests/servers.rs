@@ -1,7 +1,9 @@
 //! The finished program, twice on this computer, as RustGate starts it on two servers.
 #![cfg(feature = "engine")]
 
-use std::{os::unix::fs::PermissionsExt as _, path::{Path, PathBuf}, process::{Child, Command}, time::{Duration, Instant}};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
+use std::{path::{Path, PathBuf}, process::{Child, Command}, time::{Duration, Instant}};
 
 use rustgate_courier::{Existing, Folder, Job, Link, Phase, Role, Source, Status, Try, VERSION, Via, file, read, run::now, write};
 

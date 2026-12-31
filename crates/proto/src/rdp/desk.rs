@@ -33,6 +33,9 @@ impl Desk {
 
     pub fn dir(&self) -> &Path { &self.0.dir }
 
+    /// Whether the connection can share a folder at all.
+    pub fn available(&self) -> bool { self.0.input.rdpdr_drive_hotplug_available() }
+
     fn announce(&self) { let _ = self.0.input.try_send(RdpInputEvent::AddRdpdrDrive { device_id: ID, name: NAME.into() }); }
 
     /// Shares the folder until the value is dropped.

@@ -18,6 +18,8 @@ cargo build --profile courier --locked -p rustgate-courier --features engine --t
 file="${CARGO_TARGET_DIR:-target}/$target/courier/rustgate-courier"
 [ -e "$file" ] || file="$file.exe"
 mkdir -p "$out"
-cp "$file" "$out/$name"
+# Not with cp: on Windows it would add .exe to the name.
+cat "$file" > "$out/$name"
+chmod +x "$out/$name"
 [ "$name" = windows-x64 ] || [ "$("$out/$name" version)" = 1 ]
 ls -l "$out/$name"

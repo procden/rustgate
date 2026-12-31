@@ -59,7 +59,7 @@ jobs:
           path: helpers
           pattern: helper-*
           merge-multiple: true
-      - run: ls -l helpers && [ "$(ls helpers | wc -l)" = 3 ]
+      - run: ls -l helpers && for f in windows-x64 linux-x64 linux-arm64; do [ -s "helpers/$f" ]; done
       - run: |
           mkdir -p report dist
           rustup toolchain install stable --profile minimal && rustup default stable
@@ -100,7 +100,7 @@ jobs:
           path: helpers
           pattern: helper-*
           merge-multiple: true
-      - run: ls -l helpers && [ "$(ls helpers | wc -l)" = 3 ]
+      - run: ls -l helpers && for f in windows-x64 linux-x64 linux-arm64; do [ -s "helpers/$f" ]; done
       - run: mkdir -p report && RUSTGATE_HELPERS="$PWD/helpers" build/build-linux.sh 2>&1 | tee report/linux.log
       - uses: actions/upload-artifact@v7
         with:
