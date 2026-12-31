@@ -21,7 +21,7 @@ egui-phosphor = { version = "0.15", default-features = false, features = ["regul
 zeroize = "1.9"
 unicode-bidi = "0.3"
 # Both come with eframe; here they find the fonts that terminals can use.
-fontique = { version = "0.13", features = ["fontconfig-dlopen"] }
+fontique = { version = "0.14", features = ["fontconfig-dlopen"] }
 skrifa = "0.49"
 png = "0.18"
 flate2 = "1"
