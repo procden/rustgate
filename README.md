@@ -2,7 +2,20 @@
 
 A remote connection manager for Windows and Linux, written in Rust. One program for RDP, SSH, VNC, MikroTik RouterOS, SFTP, FTP, Telnet and websites, with an encrypted vault for your connections.
 
-![Two sessions side by side](docs/side-by-side.png)
+**[Download the newest version](https://github.com/procden/rustgate/releases/latest)** for Windows (setup) or Linux (AppImage). It is free and open source.
+
+![Two servers side by side: a command being edited before it is sent, and the files of the other server](docs/side-by-side.png)
+
+- **Everything in one window:** tabs, side by side, full screen or windows of their own.
+- **Files straight from one server to the other,** also between SSH and remote desktops. If they cannot reach each other, the files go through your computer.
+- **Edit before you send:** open a half-typed command in a text field, or a file on the server in an editor with colours.
+- **Persian, Arabic and Hebrew** in terminals and in the editor, in the right order and joined.
+- **MikroTik through the WinBox port alone,** with tables and a terminal.
+- **Moving in is easy:** imports from Remote Desktop Manager, mRemoteNG, WinBox, PuTTY and more.
+
+| Edit a file on the server | Send files to another connection |
+|---|---|
+| ![The text editor with a configuration file](docs/editor.png) | ![Choosing whether files go straight from server to server or through this computer](docs/send-to.png) |
 
 ## What it does
 
@@ -10,12 +23,14 @@ A remote connection manager for Windows and Linux, written in Rust. One program 
 |---|---|---|
 | **Sessions** | Tabs, side by side, own windows, full screen, moving between them without reconnecting, the same server several times, reconnecting on its own, reopening after a restart | |
 | **RDP** | NLA, RD Gateway, H.264, resolution, scaling and quality, clipboard, local drives and folders on the server, downloads that resume, sound, admin session, view only, screenshots | Printers, several monitors, RemoteApp |
-| **SSH** | Passwords, keys (OpenSSH and PuTTY), one-time codes, SSH agent, tunnels, SOCKS proxy, jump hosts, files beside the terminal, find, recording, fonts, colours, snippets | X11 |
+| **SSH** | Passwords, keys (OpenSSH and PuTTY), one-time codes, SSH agent, tunnels, SOCKS proxy, jump hosts, files beside the terminal, editing a command before it is sent, find with marks on the scroll bar, recording, fonts, colours, snippets | X11 |
 | **Terminal text** | UTF-8 and older encodings such as Windows-1256; Persian, Arabic and Hebrew in reading order, joined, with a font of their own; mixed paragraphs, paths and tables | |
-| **SFTP and FTP** | Two panes, folders, several copies at once, large files over several connections, pausing and resuming, conflicts, editing text files, renaming, permissions, search, Tab completion of paths; FTP with TLS or without | Keeping two folders in step |
+| **SFTP and FTP** | Two panes, folders, several copies at once, large files over several connections, pausing and resuming, conflicts, a text editor with colours and find and replace, renaming, permissions, search, Tab completion of paths; FTP with TLS or without | Keeping two folders in step |
+| **Between servers** | Copies straight from one server to the other for SSH, SFTP and remote desktops, or through your computer; continuing after a break; comparing every file | FTP goes through your computer only |
 | **VNC** | ZRLE, TRLE, CopyRect, scaling, view only, through an SSH server | Encryption of its own, Tight |
 | **MikroTik** | Connects through the WinBox port alone; 26 sections with live tables, add, edit, enable, disable and remove; terminal; opens the real WinBox | Safe Mode, graphs, file transfer. MAC addresses open in WinBox only |
 | **Organising** | Search over everything, folders, saved logins, logins for folders, templates, tags, colours, favorites, editing many at once, recycle bin, history, undo | Sharing between users, several vaults |
+| **Updates** | A setup for Windows, and updates from inside the program on Windows and Linux | Code signing |
 | **Tools** | Ping, trace route, open ports, name lookup, Wake on LAN, password generator | |
 
 ## Status
