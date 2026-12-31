@@ -1,9 +1,14 @@
 # Builds the programs for Windows and Linux when a tag like v0.6.0 is pushed, starts each once, and publishes them
-# with the notes from CHANGELOG.md.
+# with the notes from CHANGELOG.md. For branches like try/something nothing is published: the programs are put on the
+# branch "trial-build", for trying them out.
 name: Release
 on:
   push:
     tags: ["v*"]
+    branches: ["try/**"]
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
 permissions:
   contents: read
 defaults:
@@ -25,7 +30,7 @@ jobs:
           mkdir -p report dist
           rustup toolchain install stable --profile minimal && rustup default stable
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "The tag does not match version $version" | tee report/windows.log; exit 1; }
+          [ "$GITHUB_REF_TYPE" = branch ] || [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "The tag does not match version $version" | tee report/windows.log; exit 1; }
       - run: cargo build --release --locked -p rustgate 2>&1 | tee report/windows.log
       - run: pwsh .github/scripts/smoke.ps1 target/release/rustgate.exe report 2>&1 | tee -a report/windows.log
       - run: |
@@ -96,6 +101,7 @@ jobs:
           chmod +x dist/RustGate-x86_64.AppImage
           .github/scripts/smoke.sh dist/RustGate-x86_64.AppImage report 2>&1 | tee -a report/linux.log
       - name: Publish
+        if: github.ref_type == 'tag'
         run: |
           cp LICENSE-MIT LICENSE-APACHE NOTICE dist/
           (cd dist && sha256sum RustGate.exe RustGate-x86_64.AppImage > SHA256SUMS.txt)
@@ -105,4 +111,9 @@ jobs:
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json url,isDraft,name,body,assets | tee report/release.json
           cat dist/SHA256SUMS.txt | tee report/release.log
       - if: always()
-        run: echo "${{ job.status }}" > report/release.result && .github/scripts/report.sh release-reports
+        run: |
+          mkdir -p report && echo "${{ job.status }}" > report/release.result
+          if [ "$GITHUB_REF_TYPE" = tag ]; then .github/scripts/report.sh release-reports; exit; fi
+          for f in RustGate.exe RustGate-x86_64.AppImage; do [ ! -e "dist/$f" ] || cp "dist/$f" report/; done
+          (cd report && sha256sum RustGate* > SHA256SUMS.txt) || true
+          .github/scripts/report.sh trial-build
