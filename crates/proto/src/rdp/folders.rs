@@ -10,12 +10,13 @@ use ironrdp_svc::SvcMessage;
 #[derive(Clone, Debug)]
 pub(super) struct Folder { pub id: u32, pub name: String, pub path: String, pub read_only: bool }
 
-pub(super) struct Factory(pub Vec<Folder>);
+/// The last folder is only shared while it is needed.
+pub(super) struct Factory(pub Vec<Folder>, pub Option<Folder>);
 
 impl RdpdrBackendFactory for Factory {
     fn build_rdpdr_backend(&self) -> RdpdrBackendFactoryResult<RdpdrBackendProduct> {
-        let folders = self.0.iter().map(|f| (f.id, (NixRdpdrBackend::new(f.path.clone()), f.read_only))).collect();
-        Ok(RdpdrBackendProduct::new(Box::new(Folders(folders)), self.0.iter().map(|f| RdpdrDrive::new(f.id, f.name.clone())).collect()))
+        let folders = self.0.iter().chain(&self.1).map(|f| (f.id, (NixRdpdrBackend::new(f.path.clone()), f.read_only))).collect();
+        Ok(RdpdrBackendProduct::new(Box::new(Folders(folders)), self.0.iter().map(|f| RdpdrDrive::new(f.id, f.name.clone())).collect()).with_drive_hotplug(self.1.is_some()))
     }
 }
 
@@ -75,6 +76,8 @@ fn only_read(r: ServerDriveIoRequest) -> PduResult<Result<ServerDriveIoRequest, 
 
 impl RdpdrBackend for Folders {
     fn reset(&mut self) -> PduResult<()> { self.0.values_mut().try_for_each(|f| f.0.reset()) }
+    fn add_drive(&mut self, id: u32) -> PduResult<()> { if self.0.contains_key(&id) { Ok(()) } else { Err(pdu_other_err!("a folder that is not known")) } }
+    fn remove_drive(&mut self, id: u32) -> PduResult<Vec<SvcMessage>> { self.0.get_mut(&id).map_or(Ok(()), |f| f.0.reset())?; Ok(vec![]) }
     fn handle_server_device_announce_response(&mut self, _: ServerDeviceAnnounceResponse) -> PduResult<()> { Ok(()) }
     fn handle_scard_call(&mut self, _: DeviceControlRequest<ScardIoCtlCode>, _: ScardCall) -> PduResult<Vec<SvcMessage>> { Ok(vec![]) }
     fn handle_drive_io_request(&mut self, r: ServerDriveIoRequest) -> PduResult<Vec<SvcMessage>> {

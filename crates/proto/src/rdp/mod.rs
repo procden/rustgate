@@ -1,4 +1,5 @@
 mod copied;
+mod desk;
 mod offer;
 #[cfg(not(windows))]
 mod folders;
@@ -19,6 +20,8 @@ use tokio::runtime::Handle;
 use crate::{Event, Events, Framebuffer, framebuffer::Area, net::Dialer, tls};
 
 pub use copied::{Copied, Downloads, Left};
+pub use desk::Desk;
+pub(crate) use desk::{NAME as DESK_NAME, Shared as DeskShare};
 pub use offer::{Offered, Offers};
 pub use ironrdp_input::{MouseButton, MousePosition, Operation as RdpOperation, Scancode, WheelRotations};
 
@@ -28,6 +31,8 @@ pub struct RdpSession {
     pub downloads: Option<Downloads>,
     /// Puts files on the server's clipboard, under the same condition.
     pub offers: Option<Offers>,
+    /// Starts direct copies there, if that was allowed.
+    pub desk: Option<Desk>,
     /// Size of text and icons in percent, sent with the next change of size.
     pub scale: u32,
     keys: Database,
@@ -38,7 +43,7 @@ pub struct RdpSession {
 
 impl RdpSession {
     /// On Windows this must run on the UI thread, which pumps messages for the clipboard window.
-    pub fn open(rt: &Handle, c: &Connection, trust: TrustStore, size: (u16, u16), events: Events) -> anyhow::Result<Self> {
+    pub fn open(rt: &Handle, c: &Connection, trust: TrustStore, size: (u16, u16), direct: bool, events: Events) -> anyhow::Result<Self> {
         // The endpoint is `host:port` of whichever server is being verified: gateway, target or redirection target.
         // Through an SSH server the client talks to a port on this computer, which says nothing about the target.
         let through = c.route.is_some().then(|| format!("{}:{}", c.host, c.port));
@@ -78,7 +83,8 @@ impl RdpSession {
             factory.system = system;
             (client, downloads, offers) = (client.with_cliprdr_backend_factory(Box::new(factory)), Some(d), Some(o));
         } else if let Some(s) = system { client = client.with_cliprdr_backend_factory(s) }
-        if let Some(f) = shared_folders(c, &events) { client = client.with_rdpdr_backend_factory(f) }
+        let desk = if direct { Desk::new(input.clone()).ok() } else { None };
+        if let Some(f) = shared_folders(c, desk.as_ref(), &events) { client = client.with_rdpdr_backend_factory(f) }
         let screen = Arc::<Mutex<Framebuffer>>::default();
         let fb = screen.clone();
         events.status(format!("Connecting to {}:{}", c.host, c.port));
@@ -87,6 +93,7 @@ impl RdpSession {
         let handle = rt.clone();
         let failed = Arc::<Mutex<Option<anyhow::Error>>>::default();
         let (route, report, says) = (c.clone(), failed.clone(), events.clone());
+        let again = desk.clone();
         std::thread::Builder::new().name("rdp".into()).spawn(move || handle.block_on(async move {
             let mut relays = tokio::task::JoinSet::new();
             if let Some(l) = relay {
@@ -118,7 +125,7 @@ impl RdpSession {
                         fb.blit(a, &bytes(&buffer), [2, 1, 0]);
                     }
                     RdpOutputEvent::AutoReconnecting { .. } => events.status("Connection lost, reconnecting"),
-                    RdpOutputEvent::AutoReconnected => events.send(Event::Connected),
+                    RdpOutputEvent::AutoReconnected => { if let Some(d) = &again { d.again() } events.send(Event::Connected) }
                     RdpOutputEvent::ConnectionFailure(e) => {
                         end = Some(format!("{:#}", anyhow::Error::new(e)));
                         break;
@@ -140,7 +147,7 @@ impl RdpSession {
             });
         });
         Ok(Self {
-            screen, input, downloads, offers, scale: c.rdp.scale.clamp(100, 500), keys: Database::new(),
+            screen, input, downloads, offers, desk, scale: c.rdp.scale.clamp(100, 500), keys: Database::new(),
             #[cfg(windows)]
             _clipboard: clipboard,
         })
@@ -268,7 +275,7 @@ fn media_foundation() -> bool {
 }
 
 /// What the server may use of this computer. Folders that cannot be shared are reported and left out.
-fn shared_folders(c: &Connection, events: &Events) -> Option<Box<dyn RdpdrBackendFactory + Send>> {
+fn shared_folders(c: &Connection, desk: Option<&Desk>, events: &Events) -> Option<Box<dyn RdpdrBackendFactory + Send>> {
     let mut names: Vec<String> = vec![];
     let mut found = vec![];
     for f in &c.rdp.folders {
@@ -278,7 +285,9 @@ fn shared_folders(c: &Connection, events: &Events) -> Option<Box<dyn RdpdrBacken
         let id = names.len() as u32 + 1;
         match share(id, &name, f) { Ok(d) => { names.push(name); found.push(d) } Err(e) => events.send(Event::Notice(format!("{} is not shared: {e}", f.path))) }
     }
-    if found.is_empty() { None } else { factory(found) }
+    // Only announced to the server while a copy needs it.
+    let desk = desk.and_then(|d| share(desk::ID, desk::NAME, &SharedFolder { path: d.dir().display().to_string(), ..Default::default() }).ok());
+    if found.is_empty() && desk.is_none() { None } else { factory(found, desk) }
 }
 
 #[cfg(windows)]
@@ -292,8 +301,11 @@ fn share(id: u32, name: &str, f: &SharedFolder) -> Result<ironrdp_rdpdr_native::
 }
 
 #[cfg(windows)]
-fn factory(found: Vec<ironrdp_rdpdr_native::RedirectedDrive>) -> Option<Box<dyn RdpdrBackendFactory + Send>> {
-    Some(Box::new(ironrdp_rdpdr_native::WindowsRdpdrBackendFactory::from_drives(found).ok()?))
+fn factory(mut found: Vec<ironrdp_rdpdr_native::RedirectedDrive>, desk: Option<ironrdp_rdpdr_native::RedirectedDrive>) -> Option<Box<dyn RdpdrBackendFactory + Send>> {
+    let shown = found.iter().map(|d| d.device_id()).collect();
+    let later = desk.is_some();
+    found.extend(desk);
+    Some(Box::new(ironrdp_rdpdr_native::WindowsRdpdrBackendFactory::from_drive_configuration(found, shown).ok()?.with_dynamic_drives(later)))
 }
 
 #[cfg(not(windows))]
@@ -302,4 +314,4 @@ fn share(id: u32, name: &str, f: &SharedFolder) -> Result<folders::Folder, Strin
 }
 
 #[cfg(not(windows))]
-fn factory(found: Vec<folders::Folder>) -> Option<Box<dyn RdpdrBackendFactory + Send>> { Some(Box::new(folders::Factory(found))) }
+fn factory(found: Vec<folders::Folder>, desk: Option<folders::Folder>) -> Option<Box<dyn RdpdrBackendFactory + Send>> { Some(Box::new(folders::Factory(found, desk))) }

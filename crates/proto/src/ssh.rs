@@ -28,7 +28,7 @@ pub struct Tunnel {
     pub state: Result<usize, String>,
 }
 
-enum Request { Shell(Opened), Files(files::Server) }
+enum Request { Shell(Opened), Files(files::Server), Access(oneshot::Sender<Arc<Site>>) }
 
 impl SshSession {
     pub fn open(rt: &runtime::Handle, c: Connection, trust: TrustStore, events: Events) -> Self {
@@ -53,6 +53,13 @@ impl SshSession {
         console
     }
 
+    /// Runs commands for direct copies. Dropped without an answer if the session is over.
+    pub fn access(&self) -> Access {
+        let (tx, rx) = oneshot::channel();
+        let _ = self.requests.send(Request::Access(tx));
+        Access(rx)
+    }
+
     /// Opens the server's files over the same connection, without signing in again.
     pub fn files(&self, options: files::Options) -> FilesSession {
         let (session, server) = FilesSession::new(options);
@@ -61,10 +68,14 @@ impl SshSession {
     }
 }
 
+/// A way to the server behind a session, once it is signed in.
+pub struct Access(pub(crate) oneshot::Receiver<Arc<Site>>);
+
 pub(crate) type Handle = client::Handle<Handler>;
 
 /// A signed-in connection, and what it takes to open more of them.
-pub(crate) struct Site { pub main: Arc<Handle>, c: Connection, trust: TrustStore, single: AtomicBool }
+pub(crate) struct Site { pub main: Arc<Handle>, pub c: Connection, /// As written in a list of known servers.
+    pub host_key: String, trust: TrustStore, single: AtomicBool }
 
 impl Site {
     /// Signs in once more without asking the user anything. `None` if that is not possible, as with one-time codes.
@@ -83,7 +94,7 @@ impl Site {
 /// Where connections to the server's ports are passed on to.
 type Remote = Arc<Mutex<HashMap<u32, (usize, Forward)>>>;
 
-pub(crate) struct Handler { trust: TrustStore, key: String, refused: Arc<Mutex<Option<Identity>>>, remote: Remote, tunnels: Arc<Mutex<Vec<Tunnel>>> }
+pub(crate) struct Handler { trust: TrustStore, key: String, refused: Arc<Mutex<Option<Identity>>>, seen: Arc<Mutex<String>>, remote: Remote, tunnels: Arc<Mutex<Vec<Tunnel>>> }
 
 impl client::Handler for Handler {
     type Error = russh::Error;
@@ -96,6 +107,7 @@ impl client::Handler for Handler {
         let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
         let identity = Identity::check(&self.trust, self.key.clone(), fingerprint, format!("key type {}", key.algorithm()));
         let ok = identity.is_none();
+        *self.seen.lock().expect("lock") = key.to_openssh().map(|k| k.split(' ').take(2).collect::<Vec<_>>().join(" ")).unwrap_or_default();
         if !ok {
             *self.refused.lock().expect("lock") = identity;
         }
@@ -121,15 +133,15 @@ impl client::Handler for Handler {
 
 /// Connects and signs in, through other SSH servers if the connection says so.
 pub(crate) async fn sign_in(c: &Connection, trust: &TrustStore, events: &Events) -> anyhow::Result<Handle> {
-    sign_in_with(c, trust, events, Remote::default(), Arc::default()).await
+    sign_in_with(c, trust, events, Remote::default(), Arc::default(), Arc::default()).await
 }
 
-async fn sign_in_with(c: &Connection, trust: &TrustStore, events: &Events, remote: Remote, tunnels: Arc<Mutex<Vec<Tunnel>>>) -> anyhow::Result<Handle> {
+async fn sign_in_with(c: &Connection, trust: &TrustStore, events: &Events, remote: Remote, tunnels: Arc<Mutex<Vec<Tunnel>>>, seen: Arc<Mutex<String>>) -> anyhow::Result<Handle> {
     let stream = Dialer::new(c, trust, events).await?.connect(&c.host, c.port, events).await?;
     let mut config = client::Config::default();
     (config.keepalive_interval, config.nodelay) = (Some(Duration::from_secs(30)), true);
     let refused = Arc::<Mutex<Option<Identity>>>::default();
-    let handler = Handler { trust: trust.clone(), key: TrustStore::key("ssh", &c.host, c.port), refused: refused.clone(), remote, tunnels };
+    let handler = Handler { trust: trust.clone(), key: TrustStore::key("ssh", &c.host, c.port), refused: refused.clone(), seen, remote, tunnels };
     let mut session = match client::connect_stream(Arc::new(config), stream, handler).await {
         Ok(s) => s,
         Err(e) => return Err(match refused.lock().expect("lock").take() {
@@ -144,9 +156,11 @@ async fn sign_in_with(c: &Connection, trust: &TrustStore, events: &Events, remot
 
 async fn run(c: &Connection, trust: &TrustStore, mut rx: mpsc::UnboundedReceiver<Request>, tunnels: &Arc<Mutex<Vec<Tunnel>>>, events: &Events) -> anyhow::Result<()> {
     let remote = Remote::default();
-    let session = Arc::new(sign_in_with(c, trust, events, remote.clone(), tunnels.clone()).await?);
+    let seen = Arc::<Mutex<String>>::default();
+    let session = Arc::new(sign_in_with(c, trust, events, remote.clone(), tunnels.clone(), seen.clone()).await?);
+    let host_key = seen.lock().expect("lock").clone();
     events.send(Event::Connected);
-    let site = Arc::new(Site { main: session.clone(), c: c.clone(), trust: trust.clone(), single: AtomicBool::new(false) });
+    let site = Arc::new(Site { main: session.clone(), c: c.clone(), host_key, trust: trust.clone(), single: AtomicBool::new(false) });
     let mut forwards = JoinSet::new();
     for (i, f) in c.ssh.forwards.iter().cloned().enumerate() {
         let (session, tunnels, remote, events) = (session.clone(), tunnels.clone(), remote.clone(), events.clone());
@@ -166,6 +180,7 @@ async fn run(c: &Connection, trust: &TrustStore, mut rx: mpsc::UnboundedReceiver
             r = rx.recv() => match r {
                 Some(Request::Shell(t)) => { shells.spawn(shell(session.clone(), t, std::mem::take(&mut command), utf8, events.clone())); }
                 Some(Request::Files(s)) => { files.spawn(s.serve(files::Source::Ssh(site.clone()), events.clone())); }
+                Some(Request::Access(tx)) => { let _ = tx.send(site.clone()); }
                 None => break,
             },
             Some(end) = shells.join_next() => {

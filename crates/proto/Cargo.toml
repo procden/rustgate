@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 rustgate-core = { path = "../core" }
+rustgate-courier = { path = "../courier" }
 aes = "0.9"
 alacritty_terminal = "0.26"
 anyhow = "1"
@@ -27,11 +28,13 @@ encoding_rs = "0.8"
 ironrdp-rdpdr-native = "0.10"
 ironrdp-pdu = "0.12"
 ironrdp-tls = { version = "0.3", default-features = false, features = ["rustls"] }
+rand = "0.10"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-native-certs = "0.8"
 russh = { version = "0.67", default-features = false, features = ["aws-lc-rs", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "cipher-aes-cbc", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption"] }
 russh-sftp = "4"
 smallvec = "1"
+serde_json = "1"
 sha1 = "0.11"
 sha2 = "0.11"
 subtle = "2"
@@ -55,7 +58,6 @@ async-trait = "0.1"
 # Default features would add QOI codecs to the shared PDU crate, which the client then offers but cannot decode.
 ironrdp-server = { version = "0.15", default-features = false, features = ["helper", "rayon", "rustls-aws-lc-rs"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
-rand = "0.10"
 ironrdp-rdpdr = "0.10"
 ironrdp-displaycontrol = "0.12"
 tempfile = "3"

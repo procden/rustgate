@@ -184,14 +184,14 @@ fn nla_login_after_trust_draws_and_takes_input() {
     let c = connection(Protocol::Rdp, port);
 
     let (events, rx) = Events::new(|| {});
-    let s = RdpSession::open(rt.handle(), &c, Default::default(), (640, 480), events).unwrap();
+    let s = RdpSession::open(rt.handle(), &c, Default::default(), (640, 480), false, events).unwrap();
     let identity = untrusted(&rx);
     assert_eq!(identity.key, format!("rdp://127.0.0.1:{port}"));
     let trust = pin(identity);
     drop(s);
 
     let (events, rx) = Events::new(|| {});
-    let mut s = RdpSession::open(rt.handle(), &c, trust.clone(), (640, 480), events).unwrap();
+    let mut s = RdpSession::open(rt.handle(), &c, trust.clone(), (640, 480), false, events).unwrap();
     connected(&rx);
     wait("pixels", || {
         let f = s.screen.lock().unwrap();
@@ -207,7 +207,7 @@ fn nla_login_after_trust_draws_and_takes_input() {
     let mut bad = c;
     bad.password = rustgate_core::Secret::new("wrong-pass");
     let (events, rx) = Events::new(|| {});
-    let _s = RdpSession::open(rt.handle(), &bad, trust, (640, 480), events).unwrap();
+    let _s = RdpSession::open(rt.handle(), &bad, trust, (640, 480), false, events).unwrap();
     let e = next(&rx);
     assert!(matches!(&e, Event::Closed(Some(_))), "{e:?}");
 }
@@ -221,11 +221,11 @@ fn copied_files_arrive_fast_from_far_away_and_survive_a_break() {
     let rt = runtime();
     let c = connection(Protocol::Rdp, port);
     let (events, rx) = Events::new(|| {});
-    let _s = RdpSession::open(rt.handle(), &c, Default::default(), (640, 480), events).unwrap();
+    let _s = RdpSession::open(rt.handle(), &c, Default::default(), (640, 480), false, events).unwrap();
     let trust = pin(untrusted(&rx));
     let open = || {
         let (events, rx) = Events::new(|| {});
-        let s = RdpSession::open(rt.handle(), &c, trust.clone(), (640, 480), events).unwrap();
+        let s = RdpSession::open(rt.handle(), &c, trust.clone(), (640, 480), false, events).unwrap();
         connected(&rx);
         // The first picture means that everything else is ready too.
         wait("pixels", || s.screen.lock().unwrap().crop(Area { x: 96, y: 32, w: 1, h: 1 })[0] > 240);
@@ -316,10 +316,10 @@ fn files_from_here_can_be_pasted_on_the_server() {
     let rt = runtime();
     let c = connection(Protocol::Rdp, port);
     let (events, rx) = Events::new(|| {});
-    let _s = RdpSession::open(rt.handle(), &c, Default::default(), (640, 480), events).unwrap();
+    let _s = RdpSession::open(rt.handle(), &c, Default::default(), (640, 480), false, events).unwrap();
     let trust = pin(untrusted(&rx));
     let (events, rx) = Events::new(|| {});
-    let s = RdpSession::open(rt.handle(), &c, trust, (640, 480), events).unwrap();
+    let s = RdpSession::open(rt.handle(), &c, trust, (640, 480), false, events).unwrap();
     let o = s.offers.as_ref().unwrap();
 
     let local = tempfile::tempdir().unwrap();
@@ -381,10 +381,10 @@ fn the_resolution_can_be_chosen_and_changed() {
     let mut c = connection(Protocol::Rdp, server(log.clone(), Shared::default()));
     (c.rdp.scale, c.rdp.colors, c.rdp.speed) = (150, 16, Speed::Fast);
     let (events, rx) = Events::new(|| {});
-    let _s = RdpSession::open(rt.handle(), &c, Default::default(), (1280, 720), events).unwrap();
+    let _s = RdpSession::open(rt.handle(), &c, Default::default(), (1280, 720), false, events).unwrap();
     let trust = pin(untrusted(&rx));
     let (events, rx) = Events::new(|| {});
-    let mut s = RdpSession::open(rt.handle(), &c, trust, (1280, 720), events).unwrap();
+    let mut s = RdpSession::open(rt.handle(), &c, trust, (1280, 720), false, events).unwrap();
     connected(&rx);
     let size = |s: &RdpSession| s.screen.lock().unwrap().size();
     wait("a picture", || size(&s) != (0, 0));
@@ -405,11 +405,11 @@ fn shared_folders_can_be_read_and_written_only_where_allowed() {
     let second = tempfile::tempdir().unwrap();
     c.rdp.folders = vec![folder(&local.path().join("gone"), true), folder(local.path(), true), folder(second.path(), false)];
     let (events, rx) = Events::new(|| {});
-    let _s = RdpSession::open(rt.handle(), &c, Default::default(), (640, 480), events).unwrap();
+    let _s = RdpSession::open(rt.handle(), &c, Default::default(), (640, 480), false, events).unwrap();
     assert!(matches!(next(&rx), Event::Notice(m) if m.contains("gone is not shared")));
     let trust = pin(untrusted(&rx));
     let (events, _rx) = Events::new(|| {});
-    let _s = RdpSession::open(rt.handle(), &c, trust, (640, 480), events).unwrap();
+    let _s = RdpSession::open(rt.handle(), &c, trust, (640, 480), false, events).unwrap();
     wait("the file", || shared.drive.lock().unwrap().iter().any(|l| l == "from here"));
     assert!(shared.drive.lock().unwrap().iter().any(|l| l.contains("Filesystem")));
     let answers = || shared.drive.lock().unwrap().iter().filter(|l| l.starts_with("open")).cloned().collect::<std::collections::BTreeSet<_>>();
