@@ -1,0 +1,386 @@
+info: syncing channel updates for stable-x86_64-unknown-linux-gnu
+info: latest update on 2026-12-24 for version 1.101.0 (4fe83d837 2026-12-22)
+info: removing previous version of component rustfmt
+info: removing previous version of component clippy
+info: removing previous version of component cargo
+info: removing previous version of component rust-std
+info: removing previous version of component rustc
+info: downloading 5 components
+
+  stable-x86_64-unknown-linux-gnu updated - rustc 1.101.0 (4fe83d837 2026-12-22) (from rustc 1.100.1 (20ddd0171 2026-11-25))
+
+info: using existing install for stable-x86_64-unknown-linux-gnu
+info: default toolchain set to stable-x86_64-unknown-linux-gnu
+
+  stable-x86_64-unknown-linux-gnu unchanged - rustc 1.101.0 (4fe83d837 2026-12-22)
+
+rustc 1.101.0 (4fe83d837 2026-12-22)
+   Compiling rustgate-courier v0.8.0 (/home/runner/work/rustgate/rustgate/crates/courier)
+   Compiling rustgate-core v0.8.0 (/home/runner/work/rustgate/rustgate/crates/core)
+   Compiling rustgate v0.8.0 (/home/runner/work/rustgate/rustgate/crates/app)
+   Compiling rustgate-proto v0.8.0 (/home/runner/work/rustgate/rustgate/crates/proto)
+    Finished `test` profile [unoptimized] target(s) in 20.39s
+     Running unittests src/main.rs (target/debug/build/rustgate/37a322cee3b095c8/out/rustgate-37a322cee3b095c8)
+
+running 47 tests
+test agents::tests::a_tab_stands_out_until_it_is_seen ... ok
+test agents::tests::says_numbers_shortly ... ok
+test bidi::tests::names_are_put_in_parts ... ok
+test bidi::tests::pieces_of_a_text_field ... ok
+test bidi::tests::the_whole_line_can_be_marked_from_either_side ... ok
+test bidi::tests::rows_are_put_in_reading_order ... ok
+test bidi::tests::sentences_may_begin_with_an_english_word ... ok
+test bidi::tests::wrapped_lines_are_one_paragraph ... ok
+test code::tests::finds_and_changes_lines ... ok
+test code::tests::colours_what_people_edit ... ok
+test complete::tests::tab_completes_like_a_shell ... ok
+test complete::tests::typed_paths_become_full_ones ... ok
+test compose::tests::replaces_what_is_typed ... ok
+test editor::tests::bulk_changes_only_what_is_ticked ... ok
+test compose::tests::reads_input_fields_of_programs ... ok
+test editor::tests::only_websites_open_in_the_browser ... ok
+test explorer::tests::folders_first_and_filters ... ok
+test explorer::tests::names_are_ordered_like_people_do ... ok
+test keys::tests::keysyms ... ok
+test keys::tests::paste_cannot_escape_brackets ... ok
+test keys::tests::terminal_sequences ... ok
+test launch::tests::option_injection_is_refused ... ok
+test compose::tests::reads_what_is_typed ... ok
+test notify::tests::escapes_what_a_server_wrote ... ok
+test palette::tests::beginnings_win_and_every_word_counts ... ok
+test picture::tests::keeps_every_dot ... ok
+test place::tests::the_whole_window_is_on_the_screen_and_in_the_middle ... ok
+test quick::tests::addresses ... ok
+test router::tests::columns_and_flags ... ok
+test router::tests::edits_send_only_changes ... ok
+test scrollbar::tests::handle_and_history_agree ... ok
+test sidebar::tests::folders_are_closed_until_somebody_opens_them ... ok
+test split::tests::a_drop_near_an_edge_takes_that_side ... ok
+test split::tests::tabs_come_and_go ... ok
+test term::tests::finds_text_in_wrapped_lines ... ok
+test transfers::tests::labels ... ok
+test transfers::tests::stages_are_private_and_vanish_even_after_a_crash ... ok
+test transfers::tests::the_choice_goes_before_the_settings_but_not_before_what_is_possible ... ok
+test fonts::tests::built_in_persian_letters_fill_their_cells ... ok
+test update::tests::offers_only_newer_versions_from_the_right_place ... ok
+test winkeys::hook::tests::keys_have_the_codes_of_pc_keyboards ... ok
+test winkeys::tests::full_screen_shortcut_is_not_sent ... ok
+test winkeys::tests::keys_survive_until_the_next_frame_reads_them ... ok
+test winkeys::tests::num_lock_and_pause_are_what_servers_expect ... ok
+test update::tests::fetches_goes_on_after_a_break_and_refuses_a_changed_file ... ok
+test code::tests::shows_text_in_both_directions ... ok
+test notify::system::tests::a_click_on_a_message_leads_back ... ok
+
+test result: ok. 47 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
+
+     Running unittests src/lib.rs (target/debug/build/rustgate-core/63ff0c5a01cb9a99/out/rustgate_core-63ff0c5a01cb9a99)
+
+running 28 tests
+test model::tests::deleted_connections_wait_in_the_bin ... ok
+test model::tests::logins_come_from_the_nearest_folder ... ok
+test model::tests::older_vaults_still_open ... ok
+test model::tests::renaming_folders_keeps_the_ones_below ... ok
+test model::tests::routes_are_followed_but_never_in_circles ... ok
+test model::tests::people_arrange_their_list ... ok
+test secret::generator::passwords_have_the_length_and_letters_asked_for ... ok
+test transfer::tests::csv_from_rdm_and_unknown_headers ... ok
+test transfer::tests::merging ... ok
+test transfer::tests::csv_round_trip_custom_columns_and_formula_guard ... ok
+test transfer::tests::formula_guard_is_reversible ... ok
+test transfer::tests::profiles_select_and_warn ... ok
+test transfer::tests::putty_and_ssh_config ... ok
+test transfer::tests::rdm_xml_and_json ... ok
+test transfer::tests::rdp_files ... ok
+test transfer::tests::mremoteng_accepts_values_from_the_real_program ... ok
+test transfer::tests::unknown_files_are_refused ... ok
+test transfer::tests::winbox_export_merges_into_the_users_list ... ok
+test transfer::tests::winbox_import_reads_the_port ... ok
+test transfer::tests::hostile_xml_is_handled_quickly ... ok
+test vault::tests::create_refuses_weak_password_and_overwrite ... ok
+test vault::tests::debug_output_hides_secrets ... ok
+test vault::tests::hostile_kdf_parameters_are_refused_before_use ... ok
+test transfer::tests::rustgate_round_trip_plain_and_encrypted ... ok
+test vault::tests::round_trip_and_nothing_in_clear ... ok
+test transfer::tests::mremoteng_round_trip_with_and_without_password ... ok
+test vault::tests::change_password_rekeys_and_drops_old_backup ... ok
+test vault::tests::wrong_password_and_any_tampering_fail ... ok
+
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.77s
+
+     Running unittests src/lib.rs (target/debug/build/rustgate-courier/0990840e346684f9/out/rustgate_courier-0990840e346684f9)
+
+running 7 tests
+test copy::tests::names_cannot_lead_elsewhere ... ok
+test run::tests::dates ... ok
+test watch::tests::knows_agents_by_program_and_package ... ok
+test watch::tests::tells_what_agents_do_and_use ... ok
+test keys::tests::other_keys_are_never_touched ... ok
+test mcp::tests::goes_on_when_rustgate_comes_and_goes ... ok
+test watch::tests::answers_through_the_folder ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.20s
+
+     Running unittests src/main.rs (target/debug/build/rustgate-courier/4142d1a025f22929/out/rustgate_courier-4142d1a025f22929)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/engine.rs (target/debug/build/rustgate-courier/2f1159ae8d2f669c/out/engine-2f1159ae8d2f669c)
+
+running 3 tests
+test strangers_and_lost_files_end_it ... ok
+test existing_files_and_wrong_parts ... ok
+test breaks_do_not_matter ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.18s
+
+     Running tests/servers.rs (target/debug/build/rustgate-courier/3fddfd04a457e59f/out/servers-3fddfd04a457e59f)
+
+running 3 tests
+test signs_in_with_a_key_that_can_do_nothing_else ... ok
+test stops_and_leaves_nothing_half_done ... ok
+test straight_after_a_failed_way_and_with_a_question ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.53s
+
+     Running unittests src/lib.rs (target/debug/build/rustgate-proto/88e26a50800610e5/out/rustgate_proto-88e26a50800610e5)
+
+running 51 tests
+test agents::tests::finds_agents_wherever_they_run ... ok
+test agents::tests::an_older_claude_is_found_by_its_program ... ok
+test agents::tests::reads_usage_and_tells_news ... ok
+test agents::tests::codex_tells_when_a_turn_ends ... ok
+test files::copy::tests::numbered_names ... ok
+test files::list::tests::listings ... ok
+test files::list::tests::dates ... ok
+test files::list::tests::hostile_names_stay_in_the_folder ... ok
+test files::tests::paths ... ok
+test files::tests::the_top_folder_is_never_removed ... ok
+test framebuffer::tests::blit_crop_dirty_and_bounds ... ok
+test framebuffer::tests::overlapping_copy_moves_down_correctly ... ok
+test mcp::tests::knows_the_tricks_with_names_on_windows ... ok
+test mcp::tests::long_lines_hide_nothing ... ok
+test mcp::tests::trusts_as_far_as_the_user_does ... ok
+test mcp::tests::warns_of_risky_commands ... ok
+test meter::tests::keeps_the_right_numbers ... ok
+test meter::tests::leaves_other_settings_alone ... ok
+test mcp::tests::agents_stay_inside_and_change_nothing_unasked ... ok
+test parts::tests::a_damaged_or_foreign_map_starts_over ... ok
+test parts::tests::ranges_merge ... ok
+test meter::tests::turns_on_tells_and_turns_off ... ok
+test rdp::offer::tests::names_are_fit_for_windows_and_folders_come_first ... ok
+test parts::tests::several_workers_share_a_file_and_an_interruption_costs_nothing ... ok
+test routeros::tests::lengths_round_trip_at_every_boundary ... ok
+test routeros::tests::oversized_reply_is_refused_without_allocating ... ok
+test telnet::tests::negotiation_and_text ... ok
+test terminal::tests::addresses_are_selected_as_a_whole ... ok
+test terminal::tests::answers_queries_but_not_clipboard_requests ... ok
+test terminal::tests::other_encodings_work_both_ways ... ok
+test terminal::tests::recordings_are_plain_text ... ok
+test terminal::tests::selections_stay_while_programs_draw ... ok
+test tools::tests::finds_an_open_port ... ok
+test tools::tests::ports_and_macs ... ok
+test winbox::console::tests::changes_become_console_commands ... ok
+test winbox::console::tests::lists_are_read_past_unrelated_text ... ok
+test winbox::console::tests::prompts_and_errors ... ok
+test winbox::console::tests::values_cannot_carry_commands ... ok
+test mcp::tests::commands_run_only_after_a_yes_and_for_a_while ... ok
+test winbox::crypto::tests::changed_messages_are_refused ... ok
+test winbox::crypto::tests::field_arithmetic ... ok
+test winbox::crypto::tests::matches_reference_values ... ok
+test winbox::link::tests::frames_round_trip_and_bad_ones_are_refused ... ok
+test winbox::link::tests::refusals_are_explained ... ok
+test winbox::message::tests::messages_round_trip_and_damage_is_refused ... ok
+test work::tests::lets_only_one_session_in ... ok
+test work::tests::starts_agents_that_stay ... ok
+sh: 1: cd: can't cd to /no such folder
+test work::tests::tells_what_was_changed ... ok
+test rdp::text::tests::text_goes_both_ways_without_an_echo ... ok
+test desktop::tests::hears_the_helper_and_asks_it ... ok
+test winbox::crypto::tests::both_sides_agree_only_with_the_same_password ... ok
+
+test result: ok. 51 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.17s
+
+     Running tests/desktop.rs (target/debug/build/rustgate-proto/8c39fd1501e66bc5/out/desktop-8c39fd1501e66bc5)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/direct.rs (target/debug/build/rustgate-proto/4e17dc6f27d2abf9/out/direct-4e17dc6f27d2abf9)
+
+running 3 tests
+test agents_reach_this_computer_through_the_connection ... ok
+test from_server_to_server ... ok
+test other_ways ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/ftp.rs (target/debug/build/rustgate-proto/7f0145db4d7f25a3/out/ftp-7f0145db4d7f25a3)
+
+running 4 tests
+test real_server ... ignored, needs a server
+test servers_with_only_the_newest_encryption ... ok
+test plain_with_old_listings ... ok
+test encrypted_after_the_certificate_is_approved ... ok
+
+test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 3.29s
+
+     Running tests/rdp.rs (target/debug/build/rustgate-proto/593847649ff6681a/out/rdp-593847649ff6681a)
+
+running 5 tests
+test nla_login_after_trust_draws_and_takes_input ... ok
+test shared_folders_can_be_read_and_written_only_where_allowed ... ok
+test files_from_here_can_be_pasted_on_the_server ... ok
+test the_resolution_can_be_chosen_and_changed ... ok
+test copied_files_arrive_fast_from_far_away_and_survive_a_break ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.64s
+
+     Running tests/routeros.rs (target/debug/build/rustgate-proto/3a20b9d81711f996/out/routeros-3a20b9d81711f996)
+
+running 1 test
+test tls_trust_login_and_queries ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+     Running tests/ssh.rs (target/debug/build/rustgate-proto/1e38f0b094d74a6e/out/ssh-1e38f0b094d74a6e)
+
+running 5 tests
+test no_password_before_trust_then_one_time_code ... ok
+test openssh_trust_key_login_shell_and_resize ... ok
+test tunnels_and_going_through_another_server ... ok
+test sftp_beside_a_terminal ... ok
+test large_files_use_several_connections_and_survive_a_break ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.72s
+
+     Running tests/vnc.rs (target/debug/build/rustgate-proto/1bad9b888bee3c27/out/vnc-1bad9b888bee3c27)
+
+running 1 test
+test draws_and_sends_input_unless_view_only ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+
+     Running tests/winbox.rs (target/debug/build/rustgate-proto/f3e192859381f994/out/winbox-f3e192859381f994)
+
+running 3 tests
+test real_router ... ignored, needs a RouterOS test machine
+test other_services_and_impostors_are_recognised ... ok
+test only_the_winbox_port_is_needed ... ok
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.72s
+
+   Doc-tests rustgate_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests rustgate_courier
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests rustgate_proto
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Compiling rustgate-courier v0.8.0 (/home/runner/work/rustgate/rustgate/crates/courier)
+    Finished `dev` profile [unoptimized] target(s) in 2.33s
+== target/debug/build/rustgate-courier/0646dfa6633e305b/out/servers-0646dfa6633e305b
+
+running 3 tests
+test stops_and_leaves_nothing_half_done ... ok
+test straight_after_a_failed_way_and_with_a_question ... ok
+test signs_in_with_a_key_that_can_do_nothing_else ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.73s
+
+== target/debug/build/rustgate-proto/0419c366e5359f00/out/direct-0419c366e5359f00
+
+running 3 tests
+test agents_reach_this_computer_through_the_connection ... ok
+test other_ways ... ok
+test from_server_to_server ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.96s
+
+    Checking rustgate-courier v0.8.0 (/home/runner/work/rustgate/rustgate/crates/courier)
+    Checking rustgate-core v0.8.0 (/home/runner/work/rustgate/rustgate/crates/core)
+   Compiling rustgate v0.8.0 (/home/runner/work/rustgate/rustgate/crates/app)
+    Checking rustgate-proto v0.8.0 (/home/runner/work/rustgate/rustgate/crates/proto)
+warning: this looks like an `else if` but the `else` is missing
+   --> crates/proto/tests/direct.rs:209:111
+    |
+209 | ...   loop { let o = p.0.stdout.as_mut().unwrap(); if std::io::Read::read(o, &mut b).unwrap() == 0 { break } if b[0] != b'\n' { l.p...
+    |                                                                                                             ^
+    |
+    = note: to remove this lint, add the missing `else` or add a new line before the second `if`
+    = help: for further information visit https://clippy.rust-lang.org/rust-1.101.0/index.html#possible_missing_else
+    = note: `#[warn(clippy::possible_missing_else)]` on by default
+
+warning: `rustgate-proto` (test "direct") generated 1 warning
+warning: large size difference between variants
+  --> crates/app/src/session.rs:53:1
+   |
+53 | / enum Session {
+54 | |     Ssh(Box<Ssh>),
+55 | |     Rdp(RdpSession, Box<ScreenView>, Card),
+   | |     -------------------------------------- the largest variant contains at least 368 bytes
+56 | |     Vnc(VncSession, Box<ScreenView>),
+...  |
+59 | |     Telnet(TelnetSession, Box<TermView>),
+   | |     ------------------------------------ the second-largest variant contains at least 56 bytes
+60 | | }
+   | |_^ the entire enum is at least 368 bytes
+   |
+   = help: for further information visit https://clippy.rust-lang.org/rust-1.101.0/index.html#large_enum_variant
+   = note: `#[warn(clippy::large_enum_variant)]` on by default
+help: consider boxing the large fields or introducing indirection in some other way to reduce the total size of the enum
+   |
+55 -     Rdp(RdpSession, Box<ScreenView>, Card),
+55 +     Rdp(Box<RdpSession>, Box<ScreenView>, Card),
+   |
+
+warning: the borrowed expression implements the required traits
+   --> crates/app/src/session.rs:548:47
+    |
+548 |             let (open, file) = c.ui(&ctx, rt, &to);
+    |                                               ^^^ help: change this to: `to`
+    |
+    = help: for further information visit https://clippy.rust-lang.org/rust-1.101.0/index.html#needless_borrows_for_generic_args
+    = note: `#[warn(clippy::needless_borrows_for_generic_args)]` on by default
+
+warning: this expression creates a reference which is immediately dereferenced by the compiler
+  --> crates/app/src/window.rs:61:38
+   |
+61 |         let (before, front) = (state(&tab), ctx.input(|i| i.viewport().focused == Some(true)));
+   |                                      ^^^^ help: change this to: `tab`
+   |
+   = help: for further information visit https://clippy.rust-lang.org/rust-1.101.0/index.html#needless_borrow
+   = note: `#[warn(clippy::needless_borrow)]` on by default
+
+warning: this expression creates a reference which is immediately dereferenced by the compiler
+  --> crates/app/src/window.rs:65:28
+   |
+65 |         if before != state(&tab) { ctx.request_repaint_of(ViewportId::ROOT) }
+   |                            ^^^^ help: change this to: `tab`
+   |
+   = help: for further information visit https://clippy.rust-lang.org/rust-1.101.0/index.html#needless_borrow
+
+warning: `rustgate` (bin "rustgate") generated 4 warnings (run `cargo clippy --fix --bin "rustgate" -p rustgate -- ` to apply 3 suggestions)
+warning: `rustgate` (bin "rustgate" test) generated 4 warnings (4 duplicates)
+    Finished `dev` profile [unoptimized] target(s) in 8.19s
+   Compiling rustgate-core v0.8.0 (/home/runner/work/rustgate/rustgate/crates/core)
+   Compiling rustgate-courier v0.8.0 (/home/runner/work/rustgate/rustgate/crates/courier)
+   Compiling rustgate-proto v0.8.0 (/home/runner/work/rustgate/rustgate/crates/proto)
+   Compiling rustgate v0.8.0 (/home/runner/work/rustgate/rustgate/crates/app)
+    Finished `dev` profile [unoptimized] target(s) in 15.26s
+Window after about 3 s
+Vault made
+Memory: 171 MB

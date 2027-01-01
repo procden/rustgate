@@ -1,0 +1,72 @@
+
+running 2 tests
+test finds_agents_on_a_desktop ... rgone is ready after 37 s
+
+C:\Windows\System32>md "C:\Users\rgone\AppData\Roaming\npm" 
+
+C:\Windows\System32>copy C:\rgtest\claude.cmd "C:\Users\rgone\AppData\Roaming\npm" 
+        1 file(s) copied.
+
+C:\Windows\System32>md C:\rgtest\project 
+
+C:\Windows\System32>cd /d C:\rgtest\project 
+
+C:\rgtest\project>git init -b work 
+Initialized empty Git repository in C:/rgtest/project/.git/
+
+C:\rgtest\project>echo one 1>a.txt 
+
+C:\rgtest\project>start "" /min C:\rgtest\codex.exe -n 600 127.0.0.1 
+
+the helper answers after 10 s: View { stage: Some(On), agents: [Agent { kind: Codex, name: "Codex", folder: "", state: Running, place: Desktop, started: 1798762177, since: None, pid: Some(2864), session: None, id: None, usage: None }, Agent { kind: Claude, name: "Shop", folder: "C:\\rgtest\\project", state: Waiting, place: Desktop, started: 1767000000, since: None, pid: None, session: Some("aa-1"), id: None, usage: None }], accounts: [Account { kind: Claude, plan: None, limits: [], at: None, told: Never, meter: false }, Account { kind: Codex, plan: None, limits: [], at: None, told: Soon, meter: false }], installed: [Claude], keep: None, known: true, problem: None, news: [], changing: false, refused: None }
+ok
+test from_desktop_to_desktop ... rgone is ready after 18 s
+rgtwo is ready after 73 s
+  0 s: Prepare
+  8 s: Choose
+ 16 s: Copy
+ 22 s: Done
+View { step: Done, status: Status { phase: Done, name: "big file.bin and 1 more", done: 30000007, total: 30000007, files: (2, 2), skipped: 0, left_out: 0, met: false, via: Direct, address: Some("{\"id\":\"22735eda06944f637c9114e3bbbce96a6d7d0c2d6bc23b3c15531017e75a2748\",\"addrs\":[{\"Ip\":\"10.1.0.103:50378\"},{\"Ip\":\"172.28.176.1:50378\"}]}"), folder: "C:\\rgtest\\to", ssh: true, beat: 6 }, unseen: false }
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 203.11s
+
+
+FullName                    Length
+--------                    ------
+C:\rgtest\from              
+C:\rgtest\project           
+C:\rgtest\to                
+C:\rgtest\agents.json       129
+C:\rgtest\claude.cmd        93
+C:\rgtest\codex.exe         45056
+C:\rgtest\prepare.cmd       197
+C:\rgtest\prepare.txt       482
+C:\rgtest\rgone.txt         21
+C:\rgtest\rgtwo.txt         21
+C:\rgtest\started.txt       19
+C:\rgtest\from\big file.bin 30000000
+C:\rgtest\from\small.txt    7
+C:\rgtest\project\a.txt     5
+C:\rgtest\to\big file.bin   30000000
+C:\rgtest\to\small.txt      7
+
+
+
+FullName                                                         Length
+--------                                                         ------
+C:\Users\rgone\AppData\Local\RustGate\courier-d0ff705f92d6.exe 21586944
+C:\Users\rgone\AppData\Local\RustGate\log.txt                       100
+C:\Users\rgtwo\AppData\Local\RustGate\courier-d0ff705f92d6.exe 21586944
+C:\Users\rgtwo\AppData\Local\RustGate\log.txt                       139
+
+
+C:\Users\rgone\AppData\Local\RustGate\log.txt
+1798762196 11000 starts: watch
+1798762323 8576 starts: run
+1798762334 8576 ends: Done, 2 of 2 files
+C:\Users\rgtwo\AppData\Local\RustGate\log.txt
+1798762325 1360 starts: run
+1798762325 1360 asks for a folder
+1798762332 1360 a folder was chosen
+1798762339 1360 ends: Done, 2 of 2 files
