@@ -4,21 +4,127 @@ A remote connection manager for Windows and Linux, written in Rust. One program 
 
 **[Download the newest version](https://github.com/procden/rustgate/releases/latest)** for Windows (setup) or Linux (AppImage). It is free and open source.
 
+![An SSH terminal with the AI agents of that server beside it. The tab of another server is green, because an agent there has finished](docs/agents.png)
+
+- [AI agents on your servers](#ai-agents-on-your-servers), and [letting one work on your own computer](#let-an-agent-on-a-server-work-on-your-computer)
+- [Terminals](#terminals) · [Files](#files) · [From server to server](#from-server-to-server) · [Remote desktops](#remote-desktops) · [MikroTik](#mikrotik-routers)
+- [Finding and ordering connections](#finding-and-ordering-connections) · [Moving in from another program](#moving-in-from-another-program) · [Safe by design](#safe-by-design)
+- [Everything it does, and what is missing](#everything-it-does) · [Status](#status) · [Installing](#installing-and-updating)
+
+*The pictures show RustGate 0.8 on Linux with made-up servers, names and agents. The remote desktop is a Windows Server 2025 recorded by the tests of RustGate.*
+
+## AI agents on your servers
+
+If Claude Code, Codex, Gemini CLI or another agent runs on a server, **Agents** above the terminal shows it, in a normal terminal as well as in tmux or screen:
+
+- **What each one is doing:** those that need you first, then those that work and those that are ready, with the model, the length of the conversation and the cost.
+- **How much of your plan is used,** for Claude Code and Codex, and when it starts again.
+- **Tabs that call you:** the tab of a connection turns amber when an agent there needs you, and green when one has finished. Notifications of Windows or Linux can be turned on as well.
+
+| Start an agent that goes on without you | See what an agent has changed |
+|---|---|
+| ![Starting an agent in a folder, in tmux](docs/agent-start.png) | ![The changed files of a project, line by line](docs/agent-diff.png) |
+| Choose a folder on the server. With tmux or screen there, the agent goes on when you disconnect, and you open it again from the list. | Every line that differs from the last commit, without leaving RustGate. A screenshot can be pasted into the terminal for the agent, too. |
+
+### Let an agent on a server work on your computer
+
+An agent on a server normally sees only that server. With RustGate you can lend it your own computer: the agent stays where it is, with its conversation and its tools, and can also read your local project, change files in it, and run commands here. For example, it can take a design from the folder on your laptop, fix the style sheet there, and build the page to see whether it works.
+
+Nothing but RustGate is needed on your computer, and no port is opened. The requests come through the SSH connection that is open anyway, and RustGate decides about each of them. It is off until you turn it on.
+
+**1. Let one session in.** Press the screen button on an agent, or tick **It may use this computer** when you start one. Only that session gets access. Others on the same server are not told about it.
+
+![Choosing how far an agent is trusted: Read only, Ask, Auto or Full access](docs/agent-access.png)
+
+| | Reads | Changes files | Runs commands |
+|---|---|---|---|
+| **Read only** | In your folders | No | No |
+| **Ask** | In your folders | After your yes | After your yes |
+| **Auto** | In your folders | By itself, in your folders | By itself, but asks if a command looks risky |
+| **Full access** | Everywhere | By itself, everywhere | By itself |
+
+It lasts until you disconnect, for 30 minutes, 1 hour or 8 hours, or always, on every connection to that server.
+
+**2. Say yes or no.** You see every changed line, and the exact command with the agent's reason and what is risky about it. **Allow and ask less…** changes the level on the spot.
+
+| It wants to change a file | It wants to run a command |
+|---|---|
+| ![The change with its lines, and the buttons Refuse, Allow and ask less, and Allow once](docs/agent-change.png) | ![The command, the folder, the reason of the agent, and a warning](docs/agent-command.png) |
+
+**3. Look back, or stop.** **History** keeps what agents did here and what you refused. **Stop** ends all access at once.
+
+![The history with a change that was allowed and one that was refused](docs/agent-history.png)
+
+It works with Claude Code and Codex on Linux servers over SSH. What an agent reads goes to the server and to the company behind the AI. With **Full access** it can do everything you can, so choose that only if you could live with the worst. [SECURITY.md](SECURITY.md) says what this protects and what not.
+
+## Terminals
+
 ![Two servers side by side: a command being edited before it is sent, and the files of the other server](docs/side-by-side.png)
 
-- **Everything in one window:** tabs, side by side, full screen or windows of their own.
-- **Files straight from one server to the other,** also between SSH and remote desktops. If they cannot reach each other, the files go through your computer.
-- **Edit before you send:** open a half-typed command in a text field, or a file on the server in an editor with colours.
-- **Your AI agents in view:** Claude Code, Codex and others on your servers, with what they do and how much of your plan is used. A tab stands out when one needs you or has finished.
-- **Persian, Arabic and Hebrew** in terminals and in the editor, in the right order and joined.
-- **MikroTik through the WinBox port alone,** with tables and a terminal.
-- **Moving in is easy:** imports from Remote Desktop Manager, mRemoteNG, WinBox, PuTTY and more.
+- **Side by side, full screen or windows of their own,** and the same server as often as you like.
+- **Edit before you send:** Ctrl+Shift+E opens what you have typed in a text field, where you can click, select and undo.
+- **Persian, Arabic and Hebrew** in the right order and joined, also mixed with English, with a font of their own.
+- **Passwords, keys, one-time codes, tunnels and jump hosts,** and snippets for commands you use often.
 
-| Edit a file on the server | Send files to another connection |
+| Find, with marks on the scroll bar | Edit files on the server |
 |---|---|
-| ![The text editor with a configuration file](docs/editor.png) | ![Choosing whether files go straight from server to server or through this computer](docs/send-to.png) |
+| ![Every place where 500 was found is marked, also on the scroll bar](docs/terminal-search.png) | ![The text editor with a configuration file](docs/editor.png) |
 
-## What it does
+## Files
+
+![Files of this computer on the left and of the server on the right](docs/files.png)
+
+SFTP and FTP in two panes, or beside an SSH terminal. Folders, several copies at once, large files over several connections, and pausing and going on where a copy stopped. Type a path and press Tab to complete it, as in a shell.
+
+### From server to server
+
+![Choosing whether files go straight from server to server or through this computer](docs/send-to.png)
+
+**Send to…** copies between any two open connections: SSH, SFTP and remote desktops, in every direction. The files go straight from one server to the other, so your own line does not slow them down, and the copy goes on when RustGate is closed. If the servers do not reach each other, or for FTP, the files go through your computer.
+
+## Remote desktops
+
+![A Windows desktop with a download that can be paused](docs/remote-desktop.jpg)
+
+- **Downloads like in a download manager:** copy files on the server, and RustGate fetches many parts at once, can pause, and goes on after a broken connection.
+- **Resolution, scaling and quality** for each connection, local drives and folders on the server, sound, clipboard, RD Gateway and screenshots.
+- **VNC** too, also through an SSH server.
+
+## MikroTik routers
+
+![The firewall rules of a router in a table](docs/mikrotik.png)
+
+Enter the same address, user name and password as in WinBox, such as `192.0.2.1:8291`. No other port and nothing in the router has to be opened. 26 sections with live tables, where you can add, edit, enable, disable and remove entries, and a terminal. The real WinBox opens with one click.
+
+## Finding and ordering connections
+
+![The start page with recent connections and favorites](docs/home.png)
+
+| Press `/` to find everything | Eight kinds of connections |
+|---|---|
+| ![Searching connections, open tabs and settings at once](docs/search.png) | ![A new connection: RDP, SSH, VNC, MikroTik, SFTP, FTP, Telnet or a website](docs/new-connection.png) |
+
+Folders you arrange by dragging, tags, colours and favorites, logins shared by many connections, templates, editing many at once, a recycle bin and undo. **Tools** has ping, trace route, open ports, name lookup, Wake on LAN and a password generator.
+
+## Moving in from another program
+
+| Import | Export |
+|---|---|
+| ![Import from Remote Desktop Manager, mRemoteNG, WinBox, PuTTY and more](docs/import.png) | ![Export with a choice of format, connections and protection](docs/export.png) |
+
+You see every entry before anything is saved, and can undo an import. [Which formats carry passwords](#import-and-export)
+
+## Safe by design
+
+![Asking whether this is the right server, with its fingerprint, before a password is sent](docs/server-identity.png)
+
+- **An encrypted vault** for connections and passwords, which locks itself when you are away.
+- **No password before the server is known:** a new server is shown to you first, and a changed one gives a warning.
+- **No account, and no usage data is sent.** RustGate asks GitHub once a day for a new version, which can be turned off.
+
+More under [Security](#security).
+
+## Everything it does
 
 | | Built | Not yet |
 |---|---|---|
